@@ -1,134 +1,143 @@
-# CampusCart - System Architecture & Data Flow
+# BorrowBox architecture
 
-## 1. High-Level Architecture
+BorrowBox runs as one Node.js service. Express serves a React application, a typed API, and an image upload endpoint. PostgreSQL holds marketplace data. Supabase Auth manages student sign-in. See the [README](README.md) for setup, environment variables, and deployment.
 
-CampusCart is built as a modern, full-stack TypeScript application utilizing a monolithic architecture. The frontend and backend are tightly integrated using tRPC, which provides end-to-end type safety without the need for manual API schema generation.
+## Runtime
 
-### 1.1. Technology Stack
+```mermaid
+flowchart LR
+    Browser["React and Wouter"] -->|Sign-in and refresh| Auth["Supabase Auth"]
+    Browser -->|Pages and assets| App["Express"]
+    Browser -->|"/api/trpc"| App
+    Browser -->|"POST /api/upload"| App
+    App -->|Verify token| Auth
+    App --> API["tRPC procedures"]
+    App --> Upload["Multer"]
+    Upload --> Media["Cloudinary or local uploads"]
+    API -->|Photo checks| Vision["Google Cloud Vision"]
+    API --> Data["Drizzle ORM"]
+    App --> Cleanup["Scheduled deal cleanup"]
+    Cleanup --> Data
+    Data --> DB[("PostgreSQL")]
+```
 
-- **Frontend:** React (Vite), Tailwind CSS, shadcn/ui (UI components), Wouter (Routing).
-- **Backend:** Node.js, Express, tRPC (API Layer).
-- **Database:** PostgreSQL, accessed via Drizzle ORM.
-- **Authentication:** Supabase Auth with server-side session and token verification.
+[The server entry point](server/_core/index.ts) loads environment variables, configures CORS, Helmet, body parsing, and rate limits, then mounts the application routes. The server tries `PORT` or 3000 first and checks up to 20 consecutive ports.
 
----
+- **Development** — `pnpm dev` runs the Express entry point under `tsx watch`. [Vite middleware](server/_core/vite.ts) serves the client through that same HTTP server.
+- **Production** — `pnpm build` writes Vite assets to `dist/public` and bundles the server with esbuild into `dist/index.js`. External Node packages remain runtime dependencies. Express serves static files and falls back to `index.html` for client routes. Production startup requires `FRONTEND_URL`.
+- **HTTP routes** — `/api/trpc` handles typed calls. `POST /api/upload` accepts multipart form data. `/uploads` serves local files. `/sitemap.xml` includes open, non-deleted listings.
 
-## 2. Data Flow Diagram
+## Client structure
+
+[main.tsx](client/src/main.tsx) creates the TanStack Query client and tRPC batch link. Both ends use SuperJSON. [App.tsx](client/src/App.tsx) owns the route switch, lazy page imports, theme, skip link, route focus, and reduced-motion configuration. [Navbar.tsx](client/src/components/Navbar.tsx) provides desktop and mobile navigation.
+
+| Routes | Responsibility |
+| --- | --- |
+| `/`, `/marketplace`, `/item/:id` | Campus landing page, public search, and listing details. The homepage redirects signed-in students to browsing except at `#how-it-works`. |
+| `/login`, `/register`, `/verify-email`, `/forgot-password`, `/reset-password` | Supabase account access and recovery. Sign-in and registration share [AuthCard](client/src/components/AuthCard.tsx). |
+| `/create-post`, `/edit-post/:id` | Listing creation and editing share [ItemForm](client/src/components/ItemForm.tsx). |
+| `/dashboard`, `/confirm/:dealId` | Selling, buying, deal history, handover confirmation, and payment steps. |
+| `/profile`, `/user/:id` | Account settings and public seller details. |
+| `/admin` | User management, reports, rejected listings, and audit history. |
+
+## Authentication and permissions
+
+1. [The browser client](client/src/lib/supabase.ts) persists the Supabase session in local storage. The tRPC fetch wrapper reads the session, adds its access token as a bearer token when available, and includes same-origin credentials.
+2. [Request authentication](server/_core/auth.ts) checks the authorization header first and then the `sb-access-token` cookie. The server checks token revocation, asks Supabase for the user, enforces the `@vitstudent.ac.in` suffix, and checks the local account and ban status.
+3. [Context creation](server/_core/context.ts) supplies the request, response, and user to tRPC. [Procedure middleware](server/_core/trpc.ts) distinguishes public, signed-in, and admin operations. Individual procedures check ownership or deal participation.
+4. [useAuth](client/src/_core/hooks/useAuth.ts) waits for a session before querying `auth.me`. The `auth` router also exposes `syncSession` and `clearSession` for the server cookie and logout flow.
+
+The VIT Chennai label describes the intended community. Access checks use the student email domain. The listing query has no separate campus or distance filter.
+
+## Marketplace search
+
+[Marketplace.tsx](client/src/pages/Marketplace.tsx) keeps the applied search in the URL. [The filter parser](client/src/lib/marketplace.ts) converts that URL into an `items.getAll` input. [MarketplaceFilters](client/src/components/MarketplaceFilters.tsx) renders the desktop sidebar and mobile dialog.
+
+| URL parameter | API input | Meaning |
+| --- | --- | --- |
+| `q` | `search` | Trimmed text. PostgreSQL searches the English full-text vector of title and description. |
+| `category` | `category` | Books, Electronics, Furniture, Clothing, Sports, or Other. An absent or unrecognized category selects all. |
+| `min`, `max` | `minPrice`, `maxPrice` | Inclusive rupee bounds. Either bound can be omitted. The UI rejects an inverted range and accepts up to two decimal places. |
+| `condition` | `conditions` | Comma-separated subset of New, Like New, Good, Fair, Poor. An item can match any selected condition. |
+| `sort` | `sortBy` | `newest` by default, or `oldest`, `price-low`, `price-high`. |
+| `mine=1` | `sellerId` | The client supplies the current user’s ID when signed in. This is a public listing filter, not an authorization check. |
+
+For example, `/marketplace?category=Books&max=500&condition=Good,Like+New&sort=price-low` requests books priced at ₹500 or less in either selected condition, cheapest first.
 
 ```mermaid
 sequenceDiagram
-    participant Client as Frontend (React + tRPC)
-    participant Server as Backend (Express)
-    participant tRPC as tRPC Router (routers.ts)
-    participant DB as PostgreSQL (Drizzle)
-
-    Client->>Server: HTTP POST /api/trpc/items.getAll
-    Server->>tRPC: Validate Input (Zod schema)
-    tRPC->>DB: SELECT * FROM items WHERE status = 'OPEN'
-    DB-->>tRPC: Return items array
-    tRPC-->>Server: Return serialized JSON
-    Server-->>Client: Receive typed items data
-    Client->>Client: React re-renders UI (Marketplace)
+    participant UI as Marketplace
+    participant Cache as TanStack Query
+    participant API as items.getAll
+    participant DB as PostgreSQL
+    UI->>UI: Debounce search for 300 ms and update URL
+    UI->>Cache: Look up pages using normalized filters
+    alt Fresh cached pages
+        Cache-->>UI: Return existing pages
+    else Fetch a page
+        Cache->>API: Filters, limit 12, offset
+        API->>DB: Apply predicates, join seller, sort, read up to 13 rows
+        DB-->>API: Matching rows
+        API-->>Cache: Up to 12 items and nextOffset
+        Cache-->>UI: Render accumulated pages
+    end
 ```
 
----
+- **Query behavior.** The infinite query uses a 30-second stale time. Suggestions reuse up to five loaded results after two characters. The listing link carries the current search in navigation state so the detail page can reconstruct the return URL.
+- **Database behavior.** [getPagedItems](server/db.ts) selects `OPEN` items whose `deletedAt` is null, applies filters, and joins the seller in one query. Sorting uses the numeric price or creation time with item ID as a tie-breaker. Offset pagination can still shift when listings change between requests.
+- **Result counts.** The server reads one extra row to decide whether another page exists. `nextOffset` is null at the end. While more pages exist, the count describes loaded rows. There is no separate total-count query.
+- **Presentation.** Desktop rows align prices and show a description excerpt. Mobile rows put prices below titles. [ListingImage](client/src/components/ListingImage.tsx) handles missing or failed images on both browse and detail pages. Failed requests expose a retry action distinct from an empty result.
 
-## 3. Database Schema Overview
+The schema declares a GIN index for full-text search plus indexes for status, category, seller, and creation time. The [search migration plan](docs/SEARCH_MIGRATION_PLAN.md) describes a possible external search service. Production search currently uses PostgreSQL.
 
-The relational database is built around primary entities:
+## Listing publication and moderation
 
-1.  **Users (`users`)**: Stores authentication credentials, profile information, contact numbers, and UPI payment IDs.
-2.  **Items (`items`)**: Represents the products being sold/borrowed. Contains titles, prices, descriptions, and a foreign key linking to the `sellerId`.
-3.  **Deals (`deals`)**: The transactional bridge between a Buyer and a Seller for a specific Item. Tracks the physical and financial state of a transaction (`status`: OPEN, CONFIRMED, DELIVERED, PAID, CANCELLED).
-4.  **Reviews (`reviews`)**: Created after a deal is marked as `PAID`. Links to the reviewer, the reviewee, the specific deal, and contains a 1-5 star rating.
-5.  **Admin Actions (`admin_actions`)**: Stores audit trail records (`adminId`, `action`, `targetId`, `timestamp`, `details`) for all administrative actions (bans, unbans, listing deletions, deal cancellations, report status updates).
-6.  **Revoked Tokens (`revoked_tokens`)**: Stores SHA-256 hashes of revoked JWT tokens to enforce instant session revocation upon logout.
-7.  **Item Rejections Queue (`item_rejections`)**: Records flagged/rejected listing attempts (`userId`, `title`, `description`, `imageUrl`, `reason`, `confidenceScores`, `status`). Allows admins to review false positives and override rejections.
-8.  **Vision Cache (`image_vision_cache`)**: Caches image SHA-256 hashes to GCV moderation verdicts to prevent redundant Google Cloud Vision API calls and eliminate duplicate billing.
+1. [The upload route](server/upload.ts) authenticates the request and receives a single multipart field named `image`. It checks request size, extension, MIME type, and file signature. [Storage](server/storage.ts) returns a Cloudinary URL when configured. Otherwise the upload route writes to `uploads/` and returns a relative URL.
+2. The client sends the optional image URL with the listing fields. [The items router](server/routers.ts) runs [text moderation](server/moderation.ts) and checks supplied photos through [Vision](server/vision.ts). A successful upload only establishes that storage succeeded.
+3. The photo checker hashes the image bytes and checks an in-memory cache followed by `image_vision_cache` before calling Google Cloud Vision. Rejected submissions can enter `item_rejections` for admin review. Reports against published items use `item_reports`.
+4. On creation, a seller without WhatsApp verification can have one non-deleted listing. The OTP procedure stores a hash and ten-minute expiry. Development prints a simulated message. The production branch logs an event but does not send a WhatsApp message.
+5. Price suggestions use the median of historical matches. The query starts with title and category, then tries title alone and finally category alone. The seller chooses whether to use the suggestion.
 
-### 3.1. Database Indexing Strategy
-To eliminate full table scans on heavily queried dashboard and marketplace endpoints:
-- **`deals(buyerId, status)`**: Accelerates buyer dashboard active deal lookups.
-- **`deals(sellerId, status)`**: Accelerates seller dashboard active deal lookups.
-- **`items(sellerId, status)`**: Accelerates seller active inventory & profile listing queries.
-- **`items(category, status, createdAt)`**: Accelerates marketplace category filtering, pagination, and date-based sorting.
-- **`item_reports(status)`**: Accelerates admin reports dashboard filtering.
+## Deal lifecycle
 
-### 3.2. Currency Precision Standard
-Currency amounts (`items.amount`, `deals.amount`) are stored exclusively using fixed-point `DECIMAL(10,2)` in PostgreSQL and processed via integer paise arithmetic (`shared/currency.ts`).
-- Floating-point representations (`float`/`double`) are strictly prohibited to prevent binary floating-point rounding errors (e.g. `19.990000000000002`).
-- All currency calculations perform integer operations in paise (`1 Rupee = 100 Paise`) before serializing back to fixed `DECIMAL(10,2)` strings.
+The following diagram describes the usual interface flow. [The router](server/routers.ts) checks the actor for each operation. [The database layer](server/db.ts) defines the allowed transitions and transaction helpers.
 
-### 3.3. Item Soft-Deletion Lifecycle
-Item deletions (by sellers or administrators) perform soft deletion by setting a timestamp in `items.deletedAt`.
-- **Foreign Key Integrity:** Preserves relational integrity for `deals`, `reviews`, `messages`, and `item_reports`, ensuring historic transaction receipts and dispute resolution evidence are never broken.
-- **Marketplace Filtering:** All public marketplace queries (`getPagedItems`, `getItemsBySellerId`, autocomplete) filter records with `isNull(items.deletedAt)` so soft-deleted items immediately vanish from search and listings.
+```mermaid
+sequenceDiagram
+    participant Buyer
+    participant API as BorrowBox
+    participant Seller
+    Buyer->>API: Express interest in an open item
+    API-->>Buyer: OPEN deal with a snapshot of the price
+    Buyer->>Seller: Arrange pickup through chat or WhatsApp
+    Seller->>API: Mark meetup arranged (Shipped)
+    Seller->>API: Mark item handed over (DELIVERED)
+    Buyer->>API: Confirm receipt (CONFIRMED)
+    API-->>Buyer: UPI QR when seller payment details exist
+    Buyer->>Seller: Pay externally and share the deal PIN
+    Seller->>API: Confirm the PIN
+    API->>API: Set deal PAID and item SOLD together
+```
 
-### 3.4. User Trust Score Synchronization
-- **Transactional Review Sync:** When a user receives a review, `createReview` calculates `AVG(rating)` and updates `users.trustScore` atomically within the review insertion transaction.
-- **Batch Recompute Job:** `recomputeAllUserTrustScores()` re-evaluates all user ratings against the `reviews` table to eliminate any cached score drift.
+- **Reservation.** Moving a deal to `Shipped` or `DELIVERED` updates the item and cancels competing open deals. `Shipped` is the stored label for a campus meetup. `Contacted` also exists in the schema.
+- **Confirmation.** `deals.confirmDelivery` requires the buyer and a `DELIVERED` deal. The buyer confirmation page polls with increasing intervals and stops on `PAID` or `CANCELLED`. The UPI QR uses the seller’s payment details, the deal amount, and a transaction note tag.
+- **Completion.** [PIN helpers](server/pin.ts) produce a six-digit PIN, a bcrypt hash for verification, and an encrypted value for buyer retrieval. The seller submits the PIN through `deals.confirmWithPin`. The API also exposes buyer-side `deals.markPaid` after buyer confirmation. Both use `completeDealAtomically`. Neither path queries a bank for settlement.
+- **Disputes.** Three failed PIN attempts lock that deal’s PIN. Either participant can raise a dispute on a nonterminal deal. The procedure sets `DISPUTED`, replaces the PIN, and resets the attempt counter and lock. A buyer can submit a 12-digit UTR for a `PAID` or `DISPUTED` deal.
+- **History and reviews.** The transition helper writes `deal_events` when the status changes. Completed deals support reviews. Stored trust scores can be recomputed by an administrator.
+- **Expiry.** Every 15 minutes the server attempts a PostgreSQL advisory lock before running cleanup. It checks `OPEN` deals older than 72 hours by creation time and `Contacted` or `Shipped` deals older than seven days by update time. A viewed PIN, attempted PIN, or recorded UTR sends an eligible deal to `NEEDS_ATTENTION`. Otherwise cleanup cancels it.
 
-### 3.5. Distributed Advisory Lock Scheduler
-- **Multi-Instance Scaling:** `runDistributedGuardedCleanupJob()` acquires a session-level PostgreSQL advisory lock (`SELECT pg_try_advisory_lock(99887766)`). In multi-instance deployments behind a load balancer, only one node executes 15-minute cleanup tasks while other instances yield without double-firing.
+## Data and API reference
 
-### 3.6. React Query Cache Tuning
-- **Marketplace Browsing (`trpc.items.getAll`):** Configured with `staleTime: 30 * 1000` (30 seconds) to prevent redundant network fetches while navigating.
-- **PIN Handshake (`trpc.deals.getById`):** Configured with `staleTime: 0` and active real-time polling `refetchInterval: 3000` (3 seconds) during delivery confirmation and payment processing.
+[drizzle/schema.ts](drizzle/schema.ts) defines the PostgreSQL schema. [server/routers.ts](server/routers.ts) defines the application procedures and their Zod inputs. Use the typed client rather than copying serialized tRPC payloads.
 
-### 3.7. Price Suggestion Engine (Median Sold Prices)
-- **Multi-Stage Match Fallback:** `getSuggestedPrice()` queries historical transactions (`items.status = 'SOLD'` or `deals.status = 'PAID'`) using a 3-stage fallback:
-  1. Title & Category match
-  2. Title match across categories
-  3. Category match
-- **Median Calculation:** Computes the mathematical median of matching historical sold prices and returns an interactive "Apply ₹[suggestedPrice]" suggestion badge in item creation and editing forms.
+| Area | Tables | Representative procedures |
+| --- | --- | --- |
+| Accounts and sessions | `users`, `revoked_tokens` | `auth.me`, `auth.clearSession`, `user.getProfile`, `user.updateProfile` |
+| Listings | `items`, `image_vision_cache` | `items.getAll`, `items.getById`, `items.getPriceSuggestion`, `items.create`, `items.update`, `items.delete` |
+| Exchanges | `deals`, `deal_events`, `user_pin_failures` | `deals.create`, `deals.updateStatus`, `deals.getEvents`, `deals.confirmDelivery`, `deals.raiseDispute` |
+| Chat and reputation | `messages`, `reviews` | `messages.getByDealId`, `messages.send`, `reviews.create`, `reviews.getByUser` |
+| Moderation | `item_reports`, `item_rejections`, `admin_actions` | `items.report`, `admin.getReports`, `admin.getRejections`, `admin.approveRejection`, `admin.getAuditLogs` |
 
----
+Item and deal amounts use PostgreSQL `decimal(10,2)`. [Currency helpers](shared/currency.ts) validate and normalize amounts. Item deletion sets `deletedAt`, preserving references from historical deals. The public marketplace excludes those rows.
 
-
-
-
-
-
-
-
-## 4. Key Workflows & Processes
-
-### 4.1. The Authentication Flow
-
-1.  User submits credentials through the Register/Login forms.
-2.  Supabase Auth validates the credentials and manages the authentication session.
-3.  The client synchronizes the Supabase access token with the backend.
-4.  Subsequent tRPC requests include the authenticated session. The tRPC context verifies the token and injects the user into protected API routes.
-
-### 4.2. The Marketplace Search Flow
-
-1.  As the user types in the search bar, a debounced React state updates.
-2.  The `Marketplace` component triggers a `trpc.items.getAll.useQuery` with the `search` string.
-3.  **Single-Query Batched Join (N+1 Prevention):** `getPagedItems` performs an `INNER JOIN users ON items.sellerId = users.id`, batching seller identity (`sellerName`, `sellerEmail`, `sellerTrustScore`, `sellerWhatsappVerified`) in a single database roundtrip.
-4.  **Search at Scale Roadmap:** Detailed in [`docs/SEARCH_MIGRATION_PLAN.md`](docs/SEARCH_MIGRATION_PLAN.md), covering Meilisearch/Typesense integration, index schemas, dual-write synchronization, and vector search for ML recommendations.
-
-
-### 4.3. The Deal & Payment Lifecycle
-
-This is the core business logic of CampusCart, designed to prevent fraud:
-
-1.  **Initiation:** Buyer clicks "I want this" on an Item. A new `Deal` is created with status `OPEN`.
-2.  **Connection:** Buyer is provided a WhatsApp link to message the Seller directly to arrange a meetup.
-3.  **Confirmation:** The Seller logs into their Dashboard and marks the deal as `CONFIRMED`.
-4.  **Delivery:** Both parties meet physically. The Seller hands over the item and marks the deal as `DELIVERED`.
-5.  **Payment Generation:** Once `DELIVERED`, the frontend automatically generates a dynamic UPI QR Code using the Seller's registered UPI ID and the exact item amount.
-6.  **Finalization:** The Buyer scans the QR code, completes the payment, and the Seller clicks "Confirm Payment Received", moving the deal to `PAID`.
-7.  **Reputation:** Both users are immediately prompted to leave a Star Rating for each other, which recalculates their global "Trust Score".
-
-### 4.4. Content & Listing Moderation Flow
-
-1.  **GCV Hash Deduplication (Cost Control):** Image buffer SHA-256 hash is checked against in-memory and `image_vision_cache` DB table. Identical image re-uploads return cached verdicts without calling Google Cloud Vision API, preventing redundant billing.
-2.  **Image Safety Verification:** On cache miss, images uploaded during listing creation or updates are analyzed via Google Cloud Vision API for inappropriate content or contraband objects. Raw label confidence scores and SafeSearch levels are extracted.
-3.  **Text Moderation Engine:** Listing titles and descriptions are processed through `server/moderation.ts`.
-    - **Leetspeak Decoding:** Translates obfuscated characters (`w33d`, `m@ggi`, `k3ttl3`, `v@pe`).
-    - **Repetition & Symbol Normalization:** Collapses character runs (`weeeeed` -> `weed`) and strips non-alphanumeric separators (`w-e-e-d` -> `weed`).
-    - **Fuzzy Matching:** Uses Levenshtein edit distance to detect typosquatting and minor spelling variations.
-4.  **Rejection Review Queue & Admin Overrides:** Rejected items (e.g. false positives on legitimate items like chemistry kits, lab coats, grafters) are automatically routed to `item_rejections` with raw GCV confidence scores. Admins can inspect the Rejections Queue on the Admin Dashboard and click **Approve Listing** to publish the item directly.
-5.  **Mandatory Re-scanning on Update:** `items.update` merges updated text fields with stored item data and re-evaluates both text moderation and image safety on every edit attempt.
-
-
+For changes to these boundaries, start with [marketplace tests](server/marketplace.test.ts), [UI rendering tests](server/ui.test.ts), [deal PIN tests](server/deals.pin.test.ts), and [state transition tests](server/state_machine.test.ts). See the [README checks](README.md#development-checks) for database requirements.
