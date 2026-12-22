@@ -25,7 +25,7 @@ import {
 import { usePageMetadata } from "@/_core/hooks/usePageMetadata";
 
 export default function AdminDashboard() {
-  usePageMetadata("Admin Dashboard", "CampusCart administration panel.");
+  usePageMetadata("Admin Dashboard", "BorrowBox administration panel.");
   const { user, loading: userLoading } = useAuth();
 
   const { data: stats, isLoading: statsLoading } = trpc.admin.getStats.useQuery(
@@ -92,7 +92,9 @@ export default function AdminDashboard() {
 
   const approveRejectionMutation = trpc.admin.approveRejection.useMutation({
     onSuccess: () => {
-      toast.success("False rejection approved and item created on marketplace!");
+      toast.success(
+        "False rejection approved and item created on marketplace!"
+      );
       refetchRejections();
       refetchAuditLogs();
       refetch();
@@ -102,16 +104,17 @@ export default function AdminDashboard() {
     },
   });
 
-  const updateRejectionStatusMutation = trpc.admin.updateRejectionStatus.useMutation({
-    onSuccess: () => {
-      toast.success("Rejection status updated");
-      refetchRejections();
-      refetchAuditLogs();
-    },
-    onError: error => {
-      toast.error(error.message);
-    },
-  });
+  const updateRejectionStatusMutation =
+    trpc.admin.updateRejectionStatus.useMutation({
+      onSuccess: () => {
+        toast.success("Rejection status updated");
+        refetchRejections();
+        refetchAuditLogs();
+      },
+      onError: error => {
+        toast.error(error.message);
+      },
+    });
 
   const deleteItemMutation = trpc.admin.deleteItem.useMutation({
     onSuccess: () => {
@@ -150,8 +153,8 @@ export default function AdminDashboard() {
       <h1 className="text-3xl font-bold mb-8">Admin Dashboard</h1>
 
       {/* Stats Section */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-12">
-        <Card className="glass-card">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-7">
+        <Card className="gap-2">
           <CardHeader>
             <CardTitle className="text-lg">Total Users</CardTitle>
           </CardHeader>
@@ -159,14 +162,14 @@ export default function AdminDashboard() {
             {statsLoading ? (
               <div className="w-24 h-10 skeleton-shimmer rounded-lg" />
             ) : (
-              <p className="text-4xl font-bold text-accent font-tabular">
+              <p className="text-4xl font-bold text-primary font-tabular">
                 {stats?.totalUsers || 0}
               </p>
             )}
           </CardContent>
         </Card>
 
-        <Card className="glass-card">
+        <Card className="gap-2">
           <CardHeader>
             <CardTitle className="text-lg">Total Listings</CardTitle>
           </CardHeader>
@@ -174,14 +177,14 @@ export default function AdminDashboard() {
             {statsLoading ? (
               <div className="w-24 h-10 skeleton-shimmer rounded-lg" />
             ) : (
-              <p className="text-4xl font-bold text-accent font-tabular">
+              <p className="text-4xl font-bold text-primary font-tabular">
                 {stats?.totalItems || 0}
               </p>
             )}
           </CardContent>
         </Card>
 
-        <Card className="glass-card">
+        <Card className="gap-2">
           <CardHeader>
             <CardTitle className="text-lg">Total Deals</CardTitle>
           </CardHeader>
@@ -189,7 +192,7 @@ export default function AdminDashboard() {
             {statsLoading ? (
               <div className="w-24 h-10 skeleton-shimmer rounded-lg" />
             ) : (
-              <p className="text-4xl font-bold text-accent font-tabular">
+              <p className="text-4xl font-bold text-primary font-tabular">
                 {stats?.totalDeals || 0}
               </p>
             )}
@@ -199,11 +202,14 @@ export default function AdminDashboard() {
 
       {/* Main Content Tabs */}
       <Tabs defaultValue="users" className="space-y-6">
-        <TabsList>
-          <TabsTrigger value="users">User Management</TabsTrigger>
-          <TabsTrigger value="reports">Reports Management</TabsTrigger>
-          <TabsTrigger value="rejections">Rejections Queue</TabsTrigger>
-          <TabsTrigger value="audit">Audit Logs</TabsTrigger>
+        <TabsList
+          aria-label="Administration"
+          className="grid h-auto w-full grid-cols-2 gap-1 md:w-fit md:grid-cols-4"
+        >
+          <TabsTrigger value="users">Users</TabsTrigger>
+          <TabsTrigger value="reports">Reports</TabsTrigger>
+          <TabsTrigger value="rejections">Rejections</TabsTrigger>
+          <TabsTrigger value="audit">Audit logs</TabsTrigger>
         </TabsList>
 
         <TabsContent value="users">
@@ -259,7 +265,9 @@ export default function AdminDashboard() {
                               <Button
                                 variant={u.isBanned ? "outline" : "destructive"}
                                 size="sm"
-                                onClick={() => handleBanToggle(u.id, u.isBanned)}
+                                onClick={() =>
+                                  handleBanToggle(u.id, u.isBanned)
+                                }
                                 disabled={banMutation.isPending}
                               >
                                 {u.isBanned ? "Unban" : "Ban"}
@@ -310,21 +318,30 @@ export default function AdminDashboard() {
                       reports?.map(r => (
                         <TableRow key={r.id}>
                           <TableCell>{r.id}</TableCell>
-                          <TableCell className="font-semibold">{r.itemTitle}</TableCell>
+                          <TableCell className="font-semibold">
+                            {r.itemTitle}
+                          </TableCell>
                           <TableCell>
                             {r.sellerName}
                             <br />
-                            <span className="text-xs text-muted-foreground">{r.sellerEmail}</span>
+                            <span className="text-xs text-muted-foreground">
+                              {r.sellerEmail}
+                            </span>
                           </TableCell>
                           <TableCell>
                             {r.reporterName}
                             <br />
-                            <span className="text-xs text-muted-foreground">{r.reporterEmail}</span>
+                            <span className="text-xs text-muted-foreground">
+                              {r.reporterEmail}
+                            </span>
                           </TableCell>
                           <TableCell>
                             <span className="capitalize">{r.reason}</span>
                           </TableCell>
-                          <TableCell className="max-w-[150px] truncate" title={r.description || ""}>
+                          <TableCell
+                            className="max-w-[150px] truncate"
+                            title={r.description || ""}
+                          >
                             {r.description || "-"}
                           </TableCell>
                           <TableCell>
@@ -338,13 +355,20 @@ export default function AdminDashboard() {
                               }
                               disabled={updateReportStatusMutation.isPending}
                             >
-                              <SelectTrigger className="w-[120px] h-8">
+                              <SelectTrigger
+                                aria-label="Report status"
+                                className="w-[120px] h-8"
+                              >
                                 <SelectValue />
                               </SelectTrigger>
                               <SelectContent>
                                 <SelectItem value="OPEN">Open</SelectItem>
-                                <SelectItem value="RESOLVED">Resolved</SelectItem>
-                                <SelectItem value="DISMISSED">Dismissed</SelectItem>
+                                <SelectItem value="RESOLVED">
+                                  Resolved
+                                </SelectItem>
+                                <SelectItem value="DISMISSED">
+                                  Dismissed
+                                </SelectItem>
                               </SelectContent>
                             </Select>
                           </TableCell>
@@ -352,13 +376,19 @@ export default function AdminDashboard() {
                             <div className="flex items-center gap-2">
                               {r.sellerRole !== "admin" && (
                                 <Button
-                                  variant={r.sellerBanned ? "outline" : "destructive"}
+                                  variant={
+                                    r.sellerBanned ? "outline" : "destructive"
+                                  }
                                   size="sm"
-                                  onClick={() => handleBanToggle(r.sellerId, r.sellerBanned)}
+                                  onClick={() =>
+                                    handleBanToggle(r.sellerId, r.sellerBanned)
+                                  }
                                   disabled={banMutation.isPending}
                                   className="h-8 text-xs"
                                 >
-                                  {r.sellerBanned ? "Unban Seller" : "Ban Seller"}
+                                  {r.sellerBanned
+                                    ? "Unban Seller"
+                                    : "Ban Seller"}
                                 </Button>
                               )}
                               <Button
@@ -415,9 +445,13 @@ export default function AdminDashboard() {
                         <TableRow key={log.id}>
                           <TableCell>{log.id}</TableCell>
                           <TableCell>
-                            <span className="font-semibold">{log.adminName}</span>
+                            <span className="font-semibold">
+                              {log.adminName}
+                            </span>
                             <br />
-                            <span className="text-xs text-muted-foreground">{log.adminEmail}</span>
+                            <span className="text-xs text-muted-foreground">
+                              {log.adminEmail}
+                            </span>
                           </TableCell>
                           <TableCell>
                             <span
@@ -425,14 +459,16 @@ export default function AdminDashboard() {
                                 log.action.includes("BAN")
                                   ? "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300"
                                   : log.action.includes("DELETE")
-                                  ? "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300"
-                                  : "bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300"
+                                    ? "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300"
+                                    : "bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300"
                               }`}
                             >
                               {log.action}
                             </span>
                           </TableCell>
-                          <TableCell className="font-mono text-sm">{log.targetId}</TableCell>
+                          <TableCell className="font-mono text-sm">
+                            {log.targetId}
+                          </TableCell>
                           <TableCell>{log.details || "-"}</TableCell>
                           <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
                             {new Date(log.timestamp).toLocaleString()}
@@ -480,16 +516,21 @@ export default function AdminDashboard() {
                       rejections?.map(rej => {
                         let scoresObj: any = null;
                         try {
-                          if (rej.confidenceScores) scoresObj = JSON.parse(rej.confidenceScores);
+                          if (rej.confidenceScores)
+                            scoresObj = JSON.parse(rej.confidenceScores);
                         } catch (e) {}
 
                         return (
                           <TableRow key={rej.id}>
                             <TableCell>{rej.id}</TableCell>
                             <TableCell>
-                              <span className="font-semibold">{rej.sellerName}</span>
+                              <span className="font-semibold">
+                                {rej.sellerName}
+                              </span>
                               <br />
-                              <span className="text-xs text-muted-foreground">{rej.sellerEmail}</span>
+                              <span className="text-xs text-muted-foreground">
+                                {rej.sellerEmail}
+                              </span>
                             </TableCell>
                             <TableCell>
                               <div className="flex items-center gap-3">
@@ -501,7 +542,9 @@ export default function AdminDashboard() {
                                   />
                                 )}
                                 <div>
-                                  <span className="font-semibold block">{rej.title}</span>
+                                  <span className="font-semibold block">
+                                    {rej.title}
+                                  </span>
                                   <span className="text-xs text-muted-foreground line-clamp-1">
                                     {rej.description || "No description"}
                                   </span>
@@ -509,36 +552,50 @@ export default function AdminDashboard() {
                               </div>
                             </TableCell>
                             <TableCell className="max-w-[200px] text-xs">
-                              <span className="text-destructive font-medium block">{rej.reason}</span>
+                              <span className="text-destructive font-medium block">
+                                {rej.reason}
+                              </span>
                             </TableCell>
                             <TableCell className="max-w-[250px]">
                               {scoresObj ? (
                                 <div className="space-y-1 text-xs">
                                   {scoresObj.flaggedKeyword && (
                                     <div className="font-mono text-red-600 bg-red-50 dark:bg-red-950/40 p-1 rounded">
-                                      Flagged Keyword: <strong>{scoresObj.flaggedKeyword}</strong>
+                                      Flagged Keyword:{" "}
+                                      <strong>
+                                        {scoresObj.flaggedKeyword}
+                                      </strong>
                                     </div>
                                   )}
                                   {scoresObj.topLabel && (
                                     <div className="text-muted-foreground">
-                                      Top Label: <span className="font-semibold text-foreground">{scoresObj.topLabel.description}</span> ({scoresObj.topLabel.score})
+                                      Top Label:{" "}
+                                      <span className="font-semibold text-foreground">
+                                        {scoresObj.topLabel.description}
+                                      </span>{" "}
+                                      ({scoresObj.topLabel.score})
                                     </div>
                                   )}
-                                  {scoresObj.labels && scoresObj.labels.length > 0 && (
-                                    <div className="flex flex-wrap gap-1 mt-1">
-                                      {scoresObj.labels.slice(0, 5).map((l: any, i: number) => (
-                                        <span
-                                          key={i}
-                                          className="px-1.5 py-0.5 rounded bg-muted text-[10px] font-mono"
-                                        >
-                                          {l.description} ({l.score})
-                                        </span>
-                                      ))}
-                                    </div>
-                                  )}
+                                  {scoresObj.labels &&
+                                    scoresObj.labels.length > 0 && (
+                                      <div className="flex flex-wrap gap-1 mt-1">
+                                        {scoresObj.labels
+                                          .slice(0, 5)
+                                          .map((l: any, i: number) => (
+                                            <span
+                                              key={i}
+                                              className="px-1.5 py-0.5 rounded bg-muted text-xs font-mono"
+                                            >
+                                              {l.description} ({l.score})
+                                            </span>
+                                          ))}
+                                      </div>
+                                    )}
                                 </div>
                               ) : (
-                                <span className="text-xs text-muted-foreground">No confidence scores</span>
+                                <span className="text-xs text-muted-foreground">
+                                  No confidence scores
+                                </span>
                               )}
                             </TableCell>
                             <TableCell>
@@ -547,8 +604,8 @@ export default function AdminDashboard() {
                                   rej.status === "APPROVED"
                                     ? "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300"
                                     : rej.status === "DISMISSED"
-                                    ? "bg-muted text-muted-foreground"
-                                    : "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300"
+                                      ? "bg-muted text-muted-foreground"
+                                      : "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300"
                                 }`}
                               >
                                 {rej.status}
@@ -560,8 +617,14 @@ export default function AdminDashboard() {
                                   <Button
                                     variant="outline"
                                     size="sm"
-                                    onClick={() => approveRejectionMutation.mutate({ rejectionId: rej.id })}
-                                    disabled={approveRejectionMutation.isPending}
+                                    onClick={() =>
+                                      approveRejectionMutation.mutate({
+                                        rejectionId: rej.id,
+                                      })
+                                    }
+                                    disabled={
+                                      approveRejectionMutation.isPending
+                                    }
                                     className="h-8 text-xs border-green-600 text-green-600 hover:bg-green-50"
                                   >
                                     Approve Listing
@@ -575,7 +638,9 @@ export default function AdminDashboard() {
                                         status: "DISMISSED",
                                       })
                                     }
-                                    disabled={updateRejectionStatusMutation.isPending}
+                                    disabled={
+                                      updateRejectionStatusMutation.isPending
+                                    }
                                     className="h-8 text-xs text-muted-foreground"
                                   >
                                     Dismiss

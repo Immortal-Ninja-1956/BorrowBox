@@ -1,6 +1,12 @@
 import React from "react";
 import { trpc } from "@/lib/trpc";
-import { CheckCircle2, Clock, AlertTriangle, ShieldCheck, ArrowRight } from "lucide-react";
+import {
+  CheckCircle2,
+  Clock,
+  AlertTriangle,
+  ShieldCheck,
+  ArrowRight,
+} from "lucide-react";
 
 interface DealTimelineProps {
   dealId: number;
@@ -26,8 +32,10 @@ const STEPS: Step[] = [
     title: "1. Initiated",
     description: "Deal created",
     nextStepGuide: {
-      buyer: "Contact the seller via in-app chat or WhatsApp to arrange a campus meetup.",
-      seller: "Coordinate with buyer to agree on a convenient campus location and time.",
+      buyer:
+        "Contact the seller via in-app chat or WhatsApp to arrange a campus meetup.",
+      seller:
+        "Coordinate with buyer to agree on a convenient campus location and time.",
     },
   },
   {
@@ -35,7 +43,8 @@ const STEPS: Step[] = [
     title: "2. Meetup Arranged",
     description: "Meetup in progress",
     nextStepGuide: {
-      buyer: "Meet seller at the agreed campus spot and inspect the item thoroughly.",
+      buyer:
+        "Meet seller at the agreed campus spot and inspect the item thoroughly.",
       seller: "Bring the item to the meetup spot and let the buyer inspect it.",
     },
   },
@@ -44,8 +53,10 @@ const STEPS: Step[] = [
     title: "3. Delivery & PIN",
     description: "Handshake & PIN code",
     nextStepGuide: {
-      buyer: "Confirm delivery to view the secure UPI QR code and access your 6-digit PIN.",
-      seller: "Verify UPI payment in your banking app, then ask buyer for their 6-digit PIN.",
+      buyer:
+        "Confirm delivery to view the secure UPI QR code and access your 6-digit PIN.",
+      seller:
+        "Verify UPI payment in your banking app, then ask buyer for their 6-digit PIN.",
     },
   },
   {
@@ -71,7 +82,7 @@ export const DealTimeline: React.FC<DealTimelineProps> = ({
     { dealId },
     {
       enabled: !!dealId && !isTerminal,
-      refetchInterval: (query) => {
+      refetchInterval: query => {
         if (isTerminal) return false;
         const updates = query.state?.dataUpdateCount ?? 0;
         if (updates <= 3) return 5000;
@@ -101,16 +112,19 @@ export const DealTimeline: React.FC<DealTimelineProps> = ({
   };
 
   const currentIndex = getStepIndex(currentStatus);
-  const isFrozen = ["DISPUTED", "NEEDS_ATTENTION", "CANCELLED"].includes(currentStatus);
+  const isFrozen = ["DISPUTED", "NEEDS_ATTENTION", "CANCELLED"].includes(
+    currentStatus
+  );
 
   // Helper to find event timestamp for a given status step
   const getTimestampForStep = (stepId: string) => {
     if (!events) return null;
     const match = events.find(
-      (e) =>
+      e =>
         e.toStatus === stepId ||
         (stepId === "OPEN" && e.fromStatus === "OPEN") ||
-        (stepId === "DELIVERED" && (e.toStatus === "DELIVERED" || e.toStatus === "CONFIRMED"))
+        (stepId === "DELIVERED" &&
+          (e.toStatus === "DELIVERED" || e.toStatus === "CONFIRMED"))
     );
     if (!match) return null;
     return new Date(match.timestamp).toLocaleTimeString([], {
@@ -124,14 +138,14 @@ export const DealTimeline: React.FC<DealTimelineProps> = ({
   const activeStep = STEPS[Math.min(currentIndex, STEPS.length - 1)];
 
   return (
-    <div className="bg-card/70 border border-border/50 rounded-2xl p-5 my-4 backdrop-blur-xs">
+    <div className="bg-card/70 border border-border/50 rounded-xl p-5 my-4 backdrop-blur-xs">
       <div className="flex items-center justify-between mb-4">
         <h4 className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
           <ShieldCheck className="w-4 h-4 text-primary" />
           Deal Progress & Security Timeline
         </h4>
         {isFrozen && (
-          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20">
+          <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-orange-500/10 text-orange-700 dark:text-orange-400 border border-orange-500/20">
             {currentStatus === "CANCELLED" ? "Cancelled" : "Frozen / Disputed"}
           </span>
         )}
@@ -150,19 +164,23 @@ export const DealTimeline: React.FC<DealTimelineProps> = ({
 
         {STEPS.map((step, idx) => {
           const isCompleted = idx < currentIndex || currentStatus === "PAID";
-          const isCurrent = idx === currentIndex && currentStatus !== "PAID" && !isFrozen;
+          const isCurrent =
+            idx === currentIndex && currentStatus !== "PAID" && !isFrozen;
           const timestamp = getTimestampForStep(step.id);
 
           return (
-            <div key={step.id} className="relative flex flex-col items-center group z-10">
+            <div
+              key={step.id}
+              className="relative flex flex-col items-center group z-10"
+            >
               {/* Step Node */}
               <div
                 className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs transition-all duration-300 ${
                   isCompleted
                     ? "bg-primary text-primary-foreground shadow-sm shadow-primary/30"
                     : isCurrent
-                    ? "bg-primary border-4 border-background text-primary-foreground ring-4 ring-primary/20 scale-110"
-                    : "bg-muted text-muted-foreground border border-border/60"
+                      ? "bg-primary border-4 border-background text-primary-foreground ring-4 ring-primary/20 scale-110"
+                      : "bg-muted text-muted-foreground border border-border/60"
                 }`}
               >
                 {isCompleted ? <CheckCircle2 className="w-4 h-4" /> : idx + 1}
@@ -170,12 +188,12 @@ export const DealTimeline: React.FC<DealTimelineProps> = ({
 
               {/* Step Label */}
               <span
-                className={`text-[11px] font-semibold mt-2 text-center max-w-[70px] sm:max-w-none ${
+                className={`text-xs font-semibold mt-2 text-center max-w-[70px] sm:max-w-none ${
                   isCurrent
                     ? "text-primary font-bold"
                     : isCompleted
-                    ? "text-foreground"
-                    : "text-muted-foreground"
+                      ? "text-foreground"
+                      : "text-muted-foreground"
                 }`}
               >
                 {step.title}
@@ -183,7 +201,7 @@ export const DealTimeline: React.FC<DealTimelineProps> = ({
 
               {/* Timestamp */}
               {timestamp && (
-                <span className="text-[10px] text-muted-foreground/80 mt-0.5 font-mono">
+                <span className="text-xs text-muted-foreground/80 mt-0.5 font-mono">
                   {timestamp}
                 </span>
               )}
@@ -203,18 +221,24 @@ export const DealTimeline: React.FC<DealTimelineProps> = ({
               What to do next ({isBuyer ? "Buyer" : "Seller"}):
             </span>
             <p className="text-foreground/90 leading-relaxed">
-              {isBuyer ? activeStep.nextStepGuide.buyer : activeStep.nextStepGuide.seller}
+              {isBuyer
+                ? activeStep.nextStepGuide.buyer
+                : activeStep.nextStepGuide.seller}
             </p>
 
             {/* Special Guidance for PIN Handshake Step */}
             {currentIndex === 2 && (
-              <div className="mt-2 pt-2 border-t border-primary/15 flex items-center justify-between text-[11px]">
+              <div className="mt-2 pt-2 border-t border-primary/15 flex items-center justify-between text-xs">
                 <span className="font-semibold text-muted-foreground flex items-center gap-1">
                   <Clock className="w-3.5 h-3.5" />
                   PIN Entry Status:
                 </span>
-                <span className={`font-bold ${pinAttempts > 0 ? "text-amber-500" : "text-primary"}`}>
-                  {pinLockedAt ? "🚨 Locked" : `${3 - pinAttempts} attempt(s) left`}
+                <span
+                  className={`font-bold ${pinAttempts > 0 ? "text-amber-500" : "text-primary"}`}
+                >
+                  {pinLockedAt
+                    ? "🚨 Locked"
+                    : `${3 - pinAttempts} attempt(s) left`}
                 </span>
               </div>
             )}
@@ -223,7 +247,7 @@ export const DealTimeline: React.FC<DealTimelineProps> = ({
       )}
 
       {isFrozen && (
-        <div className="bg-orange-500/10 border border-orange-500/20 rounded-xl p-3.5 flex items-center gap-3 text-xs text-orange-600 dark:text-orange-400">
+        <div className="bg-orange-500/10 border border-orange-500/20 rounded-xl p-3.5 flex items-center gap-3 text-xs text-orange-700 dark:text-orange-400">
           <AlertTriangle className="w-5 h-5 shrink-0" />
           <p>
             {currentStatus === "CANCELLED"

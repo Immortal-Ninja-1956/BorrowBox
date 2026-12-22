@@ -6,35 +6,47 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import Navbar from "./components/Navbar";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import Home from "./pages/Home";
-import { motion, AnimatePresence } from "framer-motion";
+import { MotionConfig } from "framer-motion";
+import { lazy, Suspense, useEffect, useRef } from "react";
 
-import Login from "./pages/Login";
-import Register from "./pages/Register";
-import Marketplace from "./pages/Marketplace";
-import ItemDetail from "./pages/ItemDetail";
-import CreatePost from "./pages/CreatePost";
-import EditPost from "./pages/EditPost";
-import Dashboard from "./pages/Dashboard";
-import Profile from "./pages/Profile";
-import PublicProfile from "./pages/PublicProfile";
-import BuyerConfirmation from "./pages/BuyerConfirmation";
-import ForgotPassword from "./pages/ForgotPassword";
-import ResetPassword from "./pages/ResetPassword";
-import VerifyEmail from "./pages/VerifyEmail";
+const Login = lazy(() => import("./pages/Login"));
+const Register = lazy(() => import("./pages/Register"));
+const Marketplace = lazy(() => import("./pages/Marketplace"));
+const ItemDetail = lazy(() => import("./pages/ItemDetail"));
+const CreatePost = lazy(() => import("./pages/CreatePost"));
+const EditPost = lazy(() => import("./pages/EditPost"));
+const Dashboard = lazy(() => import("./pages/Dashboard"));
+const Profile = lazy(() => import("./pages/Profile"));
+const PublicProfile = lazy(() => import("./pages/PublicProfile"));
+const BuyerConfirmation = lazy(() => import("./pages/BuyerConfirmation"));
+const ForgotPassword = lazy(() => import("./pages/ForgotPassword"));
+const ResetPassword = lazy(() => import("./pages/ResetPassword"));
+const VerifyEmail = lazy(() => import("./pages/VerifyEmail"));
 
-import AdminDashboard from "./pages/AdminDashboard";
+const AdminDashboard = lazy(() => import("./pages/AdminDashboard"));
 
 function Router() {
   const [location] = useLocation();
+  const main = useRef<HTMLElement>(null);
+  const previous = useRef(location);
+  useEffect(() => {
+    if (window.location.hash === "#how-it-works") {
+      document.getElementById("how-it-works")?.scrollIntoView();
+    } else if (previous.current !== location) {
+      window.scrollTo(0, 0);
+      main.current?.focus({ preventScroll: true });
+    }
+    previous.current = location;
+  }, [location]);
 
   return (
-    <AnimatePresence mode="wait">
-      <motion.div
-        key={location}
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        exit={{ opacity: 0, y: -8 }}
-        transition={{ duration: 0.2, ease: [0.25, 0.1, 0.25, 1] }}
+    <main id="main" ref={main} tabIndex={-1}>
+      <Suspense
+        fallback={
+          <p className="container py-12 text-muted-foreground" role="status">
+            Loading…
+          </p>
+        }
       >
         <Switch location={location}>
           <Route path="/" component={Home} />
@@ -56,8 +68,8 @@ function Router() {
           <Route path="/404" component={NotFound} />
           <Route component={NotFound} />
         </Switch>
-      </motion.div>
-    </AnimatePresence>
+      </Suspense>
+    </main>
   );
 }
 
@@ -66,14 +78,22 @@ import OfflineBanner from "./components/OfflineBanner";
 function App() {
   return (
     <ErrorBoundary>
-      <ThemeProvider defaultTheme="dark" switchable>
-        <TooltipProvider>
-          <OfflineBanner />
-          <Toaster position="bottom-right" />
-          <Navbar />
-          <Router />
-        </TooltipProvider>
-      </ThemeProvider>
+      <MotionConfig reducedMotion="user">
+        <ThemeProvider defaultTheme="light" switchable>
+          <TooltipProvider>
+            <a
+              href="#main"
+              className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:bg-card focus:p-3"
+            >
+              Skip to content
+            </a>
+            <OfflineBanner />
+            <Toaster position="bottom-right" />
+            <Navbar />
+            <Router />
+          </TooltipProvider>
+        </ThemeProvider>
+      </MotionConfig>
     </ErrorBoundary>
   );
 }

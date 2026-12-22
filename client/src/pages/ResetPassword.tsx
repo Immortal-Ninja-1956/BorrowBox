@@ -1,8 +1,9 @@
+import { AuthCard, PasswordField } from "@/components/AuthCard";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+
 import { useLocation } from "wouter";
 import { supabase } from "@/lib/supabase";
-import { ShoppingBag, ArrowLeft, KeyRound, Eye, EyeOff, CheckCircle, Loader2 } from "lucide-react";
+import { ArrowLeft, KeyRound, CheckCircle, Loader2 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { toast } from "sonner";
 
@@ -10,11 +11,12 @@ import { usePageMetadata } from "@/_core/hooks/usePageMetadata";
 
 export default function ResetPassword() {
   const [, setLocation] = useLocation();
-  const [passwords, setPasswords] = useState({ password: "", confirm: "" });
 
-  usePageMetadata("Reset Password", "Create a new password for your CampusCart account.");
-  const [showPassword, setShowPassword] = useState(false);
-  const [showConfirm, setShowConfirm] = useState(false);
+  usePageMetadata(
+    "Reset password",
+    "Create a new password for your BorrowBox account."
+  );
+
   const [isLoading, setIsLoading] = useState(false);
   const [isReady, setIsReady] = useState(false);
   const [hasSession, setHasSession] = useState(false);
@@ -61,8 +63,13 @@ export default function ResetPassword() {
     };
   }, []);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    const fields = new FormData(e.currentTarget);
+    const passwords = {
+      password: String(fields.get("password")),
+      confirm: String(fields.get("confirm")),
+    };
     if (!passwords.password) {
       toast.error("Please enter a new password");
       return;
@@ -97,155 +104,80 @@ export default function ResetPassword() {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background px-4">
         <div className="w-full max-w-md text-center">
-          <Loader2 className="w-8 h-8 animate-spin text-accent mx-auto mb-4" />
-          <p className="text-muted-foreground text-sm">Verifying your reset link...</p>
+          <Loader2 className="w-8 h-8 animate-spin text-primary mx-auto mb-4" />
+          <p className="text-muted-foreground text-sm">
+            Verifying your reset link...
+          </p>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-background px-4">
-      <div className="w-full max-w-md">
-        <div className="flex justify-center mb-8">
-          <div
-            className="flex items-center gap-2 cursor-pointer"
-            onClick={() => setLocation("/")}
+    <AuthCard>
+      {resetSuccess ? (
+        <div className="text-center py-4">
+          <div className="w-12 h-12 bg-green-100 dark:bg-green-900/30 rounded-full flex items-center justify-center mx-auto mb-4">
+            <CheckCircle className="w-6 h-6 text-green-600 dark:text-green-400" />
+          </div>
+          <h1 className="text-2xl font-bold text-foreground mb-2">
+            Password updated
+          </h1>
+          <p className="text-muted-foreground mb-6 text-sm">
+            Your password has been reset successfully. You can now sign in with
+            your new password.
+          </p>
+          <Button onClick={() => setLocation("/login")} className="w-full">
+            Go to sign in
+          </Button>
+        </div>
+      ) : !hasSession ? (
+        <div className="text-center py-4">
+          <div className="w-12 h-12 bg-red-100 dark:bg-red-900/30 rounded-full flex items-center justify-center mx-auto mb-4">
+            <KeyRound className="w-6 h-6 text-red-600 dark:text-red-400" />
+          </div>
+          <h1 className="text-2xl font-bold text-foreground mb-2">
+            Invalid reset link
+          </h1>
+          <p className="text-muted-foreground mb-6 text-sm">
+            This password reset link is invalid, expired, or has already been
+            used. Please request a new one.
+          </p>
+          <Button
+            onClick={() => setLocation("/forgot-password")}
+            className="w-full"
           >
-            <div className="w-10 h-10 bg-accent rounded-lg flex items-center justify-center">
-              <ShoppingBag className="w-6 h-6 text-accent-foreground" />
-            </div>
-            <span className="text-2xl font-bold text-accent">CampusCart</span>
-          </div>
+            Request new link
+          </Button>
         </div>
+      ) : (
+        <>
+          <h1 className="text-2xl font-bold text-foreground mb-2">
+            Create a new password
+          </h1>
+          <p className="text-muted-foreground mb-6 text-sm">
+            Choose a strong new password that is at least 8 characters long.
+          </p>
 
-        <div className="bg-card border border-border rounded-xl p-8 shadow-sm">
-          {resetSuccess ? (
-            <div className="text-center py-4">
-              <div className="w-12 h-12 bg-green-100 dark:bg-green-900/30 rounded-full flex items-center justify-center mx-auto mb-4">
-                <CheckCircle className="w-6 h-6 text-green-600 dark:text-green-400" />
-              </div>
-              <h1 className="text-2xl font-bold text-foreground mb-2">
-                Password Updated!
-              </h1>
-              <p className="text-muted-foreground mb-6 text-sm">
-                Your password has been reset successfully. You can now sign in
-                with your new password.
-              </p>
-              <Button
-                onClick={() => setLocation("/login")}
-                className="w-full bg-accent"
-              >
-                Go to Sign In
-              </Button>
-            </div>
-          ) : !hasSession ? (
-            <div className="text-center py-4">
-              <div className="w-12 h-12 bg-red-100 dark:bg-red-900/30 rounded-full flex items-center justify-center mx-auto mb-4">
-                <KeyRound className="w-6 h-6 text-red-600 dark:text-red-400" />
-              </div>
-              <h1 className="text-2xl font-bold text-foreground mb-2">
-                Invalid Reset Link
-              </h1>
-              <p className="text-muted-foreground mb-6 text-sm">
-                This password reset link is invalid, expired, or has already
-                been used. Please request a new one.
-              </p>
-              <Button
-                onClick={() => setLocation("/forgot-password")}
-                className="w-full bg-accent"
-              >
-                Request New Link
-              </Button>
-            </div>
-          ) : (
-            <>
-              <h1 className="text-2xl font-bold text-foreground mb-2">
-                Create New Password
-              </h1>
-              <p className="text-muted-foreground mb-6 text-sm">
-                Choose a strong new password that is at least 8 characters long.
-              </p>
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <PasswordField id="password" label="New password" />
+            <PasswordField id="confirm" label="Confirm new password" />
+            <Button type="submit" className="w-full" disabled={isLoading}>
+              {isLoading ? "Resetting..." : "Reset password"}
+            </Button>
+          </form>
+        </>
+      )}
 
-              <form onSubmit={handleSubmit} className="space-y-4">
-                <div>
-                  <label className="block text-sm font-medium text-foreground mb-1">
-                    New Password
-                  </label>
-                  <div className="relative">
-                    <Input
-                      type={showPassword ? "text" : "password"}
-                      placeholder="••••••••"
-                      value={passwords.password}
-                      onChange={e =>
-                        setPasswords(p => ({ ...p, password: e.target.value }))
-                      }
-                      className="pr-10"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer focus:outline-none"
-                    >
-                      {showPassword ? (
-                        <EyeOff className="w-4 h-4" />
-                      ) : (
-                        <Eye className="w-4 h-4" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-foreground mb-1">
-                    Confirm New Password
-                  </label>
-                  <div className="relative">
-                    <Input
-                      type={showConfirm ? "text" : "password"}
-                      placeholder="••••••••"
-                      value={passwords.confirm}
-                      onChange={e =>
-                        setPasswords(p => ({ ...p, confirm: e.target.value }))
-                      }
-                      className="pr-10"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowConfirm(!showConfirm)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer focus:outline-none"
-                    >
-                      {showConfirm ? (
-                        <EyeOff className="w-4 h-4" />
-                      ) : (
-                        <Eye className="w-4 h-4" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-                <Button
-                  type="submit"
-                  className="w-full bg-accent"
-                  disabled={isLoading}
-                >
-                  {isLoading
-                    ? "Resetting..."
-                    : "Reset Password"}
-                </Button>
-              </form>
-            </>
-          )}
-
-          <div className="mt-6 border-t border-border pt-4 text-center">
-            <button
-              onClick={() => setLocation("/login")}
-              className="text-sm font-medium text-muted-foreground hover:text-foreground inline-flex items-center gap-1 bg-transparent border-none cursor-pointer"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              Back to Sign In
-            </button>
-          </div>
-        </div>
+      <div className="mt-6 border-t border-border pt-4 text-center">
+        <button
+          onClick={() => setLocation("/login")}
+          className="text-sm font-medium text-muted-foreground hover:text-foreground inline-flex items-center gap-1 bg-transparent border-none cursor-pointer"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          Back to sign in
+        </button>
       </div>
-    </div>
+    </AuthCard>
   );
 }

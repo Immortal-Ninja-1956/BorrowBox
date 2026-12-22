@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 462" fill="none">
+  <defs>
+    <path id="star" d="M0-23Q2-3 17 0Q2 3 0 23Q-3 3-17 0Q-3-3 0-23Z" fill="#ffcc53"/>
+    <g id="pencil">
+      <rect x="-10" y="0" width="20" height="164" rx="6" fill="#ffb740"/>
+      <path d="M-10 25V6Q-10 0-3 0H4Q10 0 10 6V25" fill="#ff927a"/>
+      <path d="M-10 17H10V29H-10Z" fill="white"/>
+      <path d="M2 31V148" stroke-width="2"/>
+    </g>
+  </defs>
+  <path d="M68 275C43 190 119 67 292 43C469 19 561 131 549 279C540 396 392 432 240 413C136 400 90 349 68 275Z" fill="#eae4ff"/>
+  <ellipse cx="305" cy="413" rx="233" ry="15" fill="#b5a5e7" opacity=".55"/>
+  <g stroke="#241e3a" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Paper plane and its flight path -->
+    <path d="M454 139C564 154 570 212 533 208C496 204 539 149 592 192" stroke-dasharray="6 9" stroke-width="2.5"/>
+    <path d="M443 60L559 22L515 116L490 89L464 103L468 75Z" fill="#fffef7"/>
+    <path d="M464 103L468 75L559 22L490 89Z" fill="#b6a3ff"/>
+    <path d="M490 89L478 81L464 103" fill="#7860d6"/>
+    <path d="M436 86L408 97M444 104L431 111" stroke-width="3"/>
+    <use href="#star" transform="translate(78 146) rotate(9)"/>
+    <use href="#star" transform="translate(277 35) scale(.68)"/>
+    <use href="#star" transform="translate(547 291) rotate(10) scale(1.3)"/>
+    <path d="M129 77L113 49M146 66L143 36M113 91L89 79M507 345l25-8M506 356l15 6M60 297l-23 9M64 281l-31-7" stroke-width="5"/>
+    <!-- Open carton -->
+    <path d="M110 236L252 176L492 212L371 283Z" fill="#433078"/>
+    <path d="M112 237L66 191L220 144L252 177ZM252 177L309 130L541 165L492 212Z" fill="#a68aff"/>
+    <use href="#pencil" transform="translate(449 93) rotate(22)"/>
+    <use href="#pencil" transform="translate(478 124) rotate(31)"/>
+    <!-- Spiral-bound textbook -->
+    <g transform="translate(113 125) rotate(-18)">
+      <rect x="6" y="6" width="144" height="191" rx="10" fill="#faf9eb"/>
+      <rect width="144" height="187" rx="9" fill="#ff8868"/>
+      <path d="M22 2V182" stroke-width="2.5"/>
+      <rect x="38" y="25" width="88" height="48" rx="4" fill="#fff8e8" stroke-width="3"/>
+      <path d="M51 40H112M51 54H91" stroke-width="3"/>
+      <path d="M-6 15H9M-6 35H9M-6 55H9M-6 75H9M-6 95H9M-6 115H9" stroke-width="6"/>
+      <path d="M38 116l14 9 26-33" stroke="#fff" stroke-width="6"/>
+    </g>
+    <!-- Over-ear headphones -->
+    <g transform="translate(350 133) rotate(16)">
+      <path d="M-99 27V-4A99 99 0 0 1 99-4V31H76V-4A76 76 0 0 0-76-4V27Z" fill="#ffcf56"/>
+      <path d="M-88-23A91 91 0 0 1 36-87" stroke="#fff0b2" stroke-width="5"/>
+      <path d="M-99-2H-76V29H-99ZM76-2H99V29H76Z" fill="#faf6e9"/>
+      <g id="ear">
+        <rect x="66" y="12" width="48" height="88" rx="24" fill="#f5a03d"/>
+        <rect x="47" y="3" width="39" height="103" rx="18" fill="#433267"/>
+        <path d="M61 18Q55 20 56 47" stroke="#9683c5" stroke-width="5"/>
+        <path d="M101 33V57" stroke="#ffe391" stroke-width="6"/>
+      </g>
+      <use href="#ear" transform="scale(-1 1)"/>
+    </g>
+    <!-- Scientific calculator -->
+    <g transform="translate(204 172) rotate(-8)">
+      <rect width="106" height="143" rx="12" fill="#58bdac"/>
+      <rect x="6" width="106" height="143" rx="12" fill="#92e5cf"/>
+      <rect x="19" y="14" width="80" height="30" rx="4" fill="#fffbed" stroke-width="3"/>
+      <path d="M77 25l5-3v14m7-14v14" stroke-width="3"/>
+      <path d="M26 60h5m15 0h5m15 0h5m15 0h5M26 79h5m15 0h5m15 0h5m15 0h5M26 98h5m15 0h5m15 0h5" stroke-width="10"/>
+    </g>
+    <!-- Front panels and flaps -->
+    <path d="M110 236L371 265L372 432L128 405Z" fill="#8059e8"/>
+    <path d="M371 265L492 212L474 378L372 432Z" fill="#5737ba"/>
+    <path d="M110 236L371 265L329 316L70 282Z" fill="#b39aff"/>
+    <path d="M371 265L492 212L526 251L414 310Z" fill="#9f7ff6"/>
+    <path d="M127 246L351 271M390 268L488 224" stroke="#d6c8ff" stroke-width="4"/>
+    <g transform="translate(226 355) rotate(7)" stroke="#fff">
+      <path d="M-28-18v8M28-18v8" stroke-width="10"/>
+      <path d="M-42 1Q0 49 42 1M-46 5l8-9M38-4l8 9" stroke-width="7"/>
+    </g>
+    <g transform="translate(415 361) skewY(-26)">
+      <path d="M-9-20V18M-20-9L-9-20L1-9M18-20V18M8-9L18-20L28-9M-20 26H28" stroke="#d4c8ff" stroke-width="5"/>
+    </g>
+    <path d="M35 405h82m361 0h56m14 0h15" stroke-width="3"/>
+    <use href="#star" transform="translate(95 347) scale(1.1)"/>
+  </g>
+</svg>

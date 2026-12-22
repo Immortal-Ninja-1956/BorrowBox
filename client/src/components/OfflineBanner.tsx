@@ -1,57 +1,44 @@
-import React, { useState, useEffect } from "react";
+import { useState, useEffect } from "react";
 import { WifiOff, Wifi } from "lucide-react";
 
-export const OfflineBanner: React.FC = () => {
-  const [isOffline, setIsOffline] = useState(!navigator.onLine);
-  const [showRestored, setShowRestored] = useState(false);
+export function OfflineBanner() {
+  const [offline, setOffline] = useState(!navigator.onLine);
+  const [restored, setRestored] = useState(false);
 
   useEffect(() => {
-    const handleOnline = () => {
-      setIsOffline(false);
-      setShowRestored(true);
-      const timer = setTimeout(() => setShowRestored(false), 4000);
-      return () => clearTimeout(timer);
+    let timer: ReturnType<typeof setTimeout>;
+    const update = () => {
+      clearTimeout(timer);
+      setOffline(!navigator.onLine);
+      setRestored(navigator.onLine);
+      if (navigator.onLine) timer = setTimeout(() => setRestored(false), 4000);
     };
-
-    const handleOffline = () => {
-      setIsOffline(true);
-      setShowRestored(false);
-    };
-
-    window.addEventListener("online", handleOnline);
-    window.addEventListener("offline", handleOffline);
-
+    window.addEventListener("online", update);
+    window.addEventListener("offline", update);
     return () => {
-      window.removeEventListener("online", handleOnline);
-      window.removeEventListener("offline", handleOffline);
+      clearTimeout(timer);
+      window.removeEventListener("online", update);
+      window.removeEventListener("offline", update);
     };
   }, []);
 
-  if (!isOffline && !showRestored) return null;
-
+  const Icon = offline ? WifiOff : Wifi;
   return (
-    <div
-      role="status"
-      aria-live="assertive"
-      className={`fixed top-0 left-0 right-0 z-50 py-2.5 px-4 text-xs font-bold text-center flex items-center justify-center gap-2 transition-all duration-300 shadow-md ${
-        isOffline
-          ? "bg-amber-600 text-white"
-          : "bg-emerald-600 text-white"
-      }`}
-    >
-      {isOffline ? (
-        <>
-          <WifiOff className="w-4 h-4 shrink-0 animate-pulse" />
-          <span>You are currently offline. CampusCart features will resume when connection is restored.</span>
-        </>
-      ) : (
-        <>
-          <Wifi className="w-4 h-4 shrink-0" />
-          <span>Connection restored. Back online!</span>
-        </>
+    <div role="status">
+      {(offline || restored) && (
+        <div
+          className={`flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium ${offline ? "bg-amber-100 text-amber-950 dark:bg-amber-950 dark:text-amber-100" : "bg-muted text-foreground"}`}
+        >
+          <Icon className="size-4 shrink-0" aria-hidden="true" />
+          <span>
+            {offline
+              ? "You’re offline. Reconnect to save changes or send messages."
+              : "Connection restored."}
+          </span>
+        </div>
       )}
     </div>
   );
-};
+}
 
 export default OfflineBanner;

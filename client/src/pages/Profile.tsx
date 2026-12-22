@@ -33,7 +33,10 @@ export default function Profile() {
   const [, setLocation] = useLocation();
   const utils = trpc.useUtils();
 
-  usePageMetadata("My Profile", "View and update your CampusCart profile details, UPI settings, and student reviews.");
+  usePageMetadata(
+    "My Profile",
+    "View and update your BorrowBox profile details, UPI settings, and student reviews."
+  );
   const [formData, setFormData] = useState({
     upiId: "",
     upiName: "",
@@ -103,13 +106,13 @@ export default function Profile() {
             <div className="w-40 h-8 skeleton-shimmer rounded-xl" />
           </div>
         </div>
-        <div className="container max-w-2xl py-12 space-y-6">
-          <div className="glass-card rounded-2xl p-6 space-y-4">
+        <div className="container max-w-2xl py-8 space-y-6">
+          <div className="bg-card border border-border rounded-xl p-6 space-y-4">
             <div className="w-48 h-6 skeleton-shimmer rounded-lg" />
             <div className="w-full h-10 skeleton-shimmer rounded-xl" />
             <div className="w-full h-10 skeleton-shimmer rounded-xl" />
           </div>
-          <div className="glass-card rounded-2xl p-6 space-y-4">
+          <div className="bg-card border border-border rounded-xl p-6 space-y-4">
             <div className="w-48 h-6 skeleton-shimmer rounded-lg" />
             <div className="w-full h-10 skeleton-shimmer rounded-xl" />
           </div>
@@ -181,11 +184,12 @@ export default function Profile() {
           <Button
             variant="ghost"
             size="sm"
+            aria-label="Back to dashboard"
             onClick={() => setLocation("/dashboard")}
           >
             <ArrowLeft className="w-4 h-4" />
           </Button>
-          <h1 className="text-2xl font-bold text-foreground">Update Profile</h1>
+          <h1 className="text-2xl font-bold text-foreground">Your profile</h1>
         </div>
       </div>
 
@@ -193,32 +197,48 @@ export default function Profile() {
       <div className="container max-w-2xl py-12">
         <form onSubmit={handleSubmit} className="space-y-6">
           {/* Basic Info */}
-          <div className="bg-card border border-border rounded-lg p-6 mb-8">
-            <h3 className="text-lg font-bold text-foreground mb-4">
-              Account Information
-            </h3>
+          <div className="bg-card border border-border rounded-xl p-5 sm:p-6">
+            <h2 className="text-lg font-bold text-foreground mb-4">
+              Account information
+            </h2>
             <div className="space-y-4">
               <div>
-                <label className="block text-sm font-semibold text-foreground mb-2">
+                <label
+                  htmlFor="fullName"
+                  className="block text-sm font-semibold text-foreground mb-2"
+                >
                   Name
                 </label>
-                <Input value={user?.name || ""} disabled className="w-full" />
+                <Input
+                  id="fullName"
+                  value={user?.name || ""}
+                  disabled
+                  className="w-full"
+                />
               </div>
               <div>
-                <label className="block text-sm font-semibold text-foreground mb-2">
+                <label
+                  htmlFor="email"
+                  className="block text-sm font-semibold text-foreground mb-2"
+                >
                   Email
                 </label>
-                <Input value={user?.email || ""} disabled className="w-full" />
+                <Input
+                  id="email"
+                  value={user?.email || ""}
+                  disabled
+                  className="w-full"
+                />
               </div>
             </div>
 
             {/* Trust Score Section */}
             {userReviewsData && (
               <div className="mt-6 pt-6 border-t border-border">
-                <h4 className="text-sm font-semibold text-foreground mb-3 flex items-center gap-2">
+                <h3 className="text-sm font-semibold text-foreground mb-3 flex items-center gap-2">
                   <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
                   Your Trust Score
-                </h4>
+                </h3>
                 <div className="flex items-center gap-3 bg-muted p-4 rounded-lg">
                   <div className="text-3xl font-bold text-foreground">
                     {userReviewsData.trustScore.averageRating}
@@ -241,11 +261,11 @@ export default function Profile() {
           </div>
 
           {/* Payment Details */}
-          <div className="bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/50 rounded-lg p-6 mb-8">
-            <h3 className="text-lg font-bold text-blue-900 dark:text-blue-300 mb-4">
-              Payment Details (Required for Sellers)
-            </h3>
-            <p className="text-blue-800 dark:text-blue-400 text-sm mb-4">
+          <div className="bg-card border border-border rounded-xl p-5 sm:p-6">
+            <h2 className="text-lg font-bold text-foreground mb-4">
+              Payment details for sellers
+            </h2>
+            <p className="text-muted-foreground text-sm mb-4">
               These details are used to generate UPI QR codes for payment
               collection after delivery confirmation.
             </p>
@@ -253,10 +273,15 @@ export default function Profile() {
             <div className="space-y-4">
               {/* UPI ID */}
               <div>
-                <label className="block text-sm font-semibold text-foreground mb-2">
+                <label
+                  htmlFor="upiId"
+                  className="block text-sm font-semibold text-foreground mb-2"
+                >
                   UPI ID *
                 </label>
                 <Input
+                  required
+                  id="upiId"
                   name="upiId"
                   value={formData.upiId}
                   onChange={handleChange}
@@ -270,10 +295,15 @@ export default function Profile() {
 
               {/* UPI Name */}
               <div>
-                <label className="block text-sm font-semibold text-foreground mb-2">
+                <label
+                  htmlFor="upiName"
+                  className="block text-sm font-semibold text-foreground mb-2"
+                >
                   UPI Name *
                 </label>
                 <Input
+                  required
+                  id="upiName"
                   name="upiName"
                   value={formData.upiName}
                   onChange={handleChange}
@@ -288,28 +318,31 @@ export default function Profile() {
           </div>
 
           {/* Contact Details */}
-          <div className="bg-green-50 dark:bg-green-950/30 border border-green-200 dark:border-green-900/50 rounded-lg p-6 mb-8">
-            <h3 className="text-lg font-bold text-green-900 dark:text-green-300 mb-4">
-              Contact Details (Required for Sellers)
-            </h3>
-            <p className="text-green-800 dark:text-green-400 text-sm mb-4">
+          <div className="bg-card border border-border rounded-xl p-5 sm:p-6">
+            <h2 className="text-lg font-bold text-foreground mb-4">
+              Contact details for sellers
+            </h2>
+            <p className="text-muted-foreground text-sm mb-4">
               Buyers will use this WhatsApp number to contact you about your
               listings.
             </p>
 
             <div>
               <div className="flex items-center justify-between mb-2">
-                <label className="block text-sm font-semibold text-foreground">
+                <label
+                  htmlFor="whatsapp"
+                  className="block text-sm font-semibold text-foreground"
+                >
                   WhatsApp Number *
                 </label>
                 {(serverProfile as any)?.whatsapp &&
                 (serverProfile as any)?.whatsappVerified ? (
-                  <span className="flex items-center text-xs font-medium text-green-600 dark:text-green-400 bg-green-100 dark:bg-green-900/40 px-2 py-1 rounded-full">
+                  <span className="flex items-center text-xs font-medium text-green-700 dark:text-green-400 bg-green-100 dark:bg-green-900/40 px-2 py-1 rounded-full">
                     <CheckCircle2 className="w-3 h-3 mr-1" />
                     Verified
                   </span>
                 ) : (serverProfile as any)?.whatsapp ? (
-                  <span className="flex items-center text-xs font-medium text-amber-600 dark:text-amber-400 bg-amber-100 dark:bg-amber-900/40 px-2 py-1 rounded-full">
+                  <span className="flex items-center text-xs font-medium text-amber-700 dark:text-amber-400 bg-amber-100 dark:bg-amber-900/40 px-2 py-1 rounded-full">
                     <AlertCircle className="w-3 h-3 mr-1" />
                     Unverified
                   </span>
@@ -320,14 +353,16 @@ export default function Profile() {
                   +91
                 </span>
                 <Input
+                  required
+                  id="whatsapp"
                   name="whatsapp"
                   value={formData.whatsapp}
                   onChange={handleChange}
-                  placeholder="98765 43210"
+                  placeholder="9876543210"
                   className="w-full rounded-l-none"
                   inputMode="numeric"
                   pattern="[0-9]*"
-                  autoComplete="tel"
+                  autoComplete="tel-national"
                 />
               </div>
               <div className="flex items-center justify-between mt-1">
@@ -356,7 +391,7 @@ export default function Profile() {
           <div className="flex gap-4">
             <Button
               type="submit"
-              className="flex-1 bg-accent hover:bg-accent/90"
+              className="flex-1"
               disabled={updateProfileMutation.isPending}
             >
               {updateProfileMutation.isPending ? "Saving..." : "Save Changes"}
@@ -374,9 +409,9 @@ export default function Profile() {
         {/* Recent Reviews List */}
         {userReviewsData && userReviewsData.reviews.length > 0 && (
           <div className="bg-card border border-border rounded-lg p-6 mt-8">
-            <h3 className="text-lg font-bold text-foreground mb-4">
+            <h2 className="text-lg font-bold text-foreground mb-4">
               Recent Reviews
-            </h3>
+            </h2>
             <div className="space-y-4">
               {userReviewsData.reviews.map(review => (
                 <div
@@ -414,7 +449,13 @@ export default function Profile() {
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-col items-center justify-center space-y-6 py-6">
-            <InputOTP maxLength={6} value={otpValue} onChange={setOtpValue}>
+            <InputOTP
+              aria-label="WhatsApp verification code"
+              autoComplete="one-time-code"
+              maxLength={6}
+              value={otpValue}
+              onChange={setOtpValue}
+            >
               <InputOTPGroup>
                 <InputOTPSlot index={0} />
                 <InputOTPSlot index={1} />

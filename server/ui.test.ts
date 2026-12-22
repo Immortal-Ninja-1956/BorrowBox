@@ -1,0 +1,69 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import React, { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { Router } from "wouter";
+import Home from "@/pages/Home";
+import { StarRating } from "@/components/ui/star-rating";
+import { OfflineBanner } from "@/components/OfflineBanner";
+import { AccountAccess } from "@/components/AuthCard";
+
+vi.mock("@/_core/hooks/useAuth", () => ({
+  useAuth: () => ({ isAuthenticated: false }),
+}));
+vi.mock("@/lib/supabase", () => ({ supabase: {} }));
+
+afterEach(() => vi.unstubAllGlobals());
+
+function renderPage(page: React.ReactElement) {
+  return renderToStaticMarkup(createElement(Router, { ssrPath: "/" }, page));
+}
+
+describe("BorrowBox guest interface", () => {
+  it("links directly to all six marketplace categories", () => {
+    const html = renderPage(createElement(Home));
+    expect(html.match(/<h1\b/g)).toHaveLength(1);
+    for (const name of [
+      "Books",
+      "Electronics",
+      "Furniture",
+      "Clothing",
+      "Sports",
+      "Other",
+    ]) {
+      expect(html).toContain('href="/marketplace?category=' + name + '"');
+    }
+  });
+
+  it("provides labels and password manager hints on both forms", () => {
+    for (const register of [false, true]) {
+      const html = renderPage(createElement(AccountAccess, { register }));
+      for (const id of register
+        ? ["name", "email", "password", "confirm"]
+        : ["email", "password"]) {
+        expect(html).toContain('for="' + id + '"');
+        expect(html).toContain('id="' + id + '"');
+      }
+      expect(html).toContain(register ? "new-password" : "current-password");
+    }
+  });
+
+  it("announces lost connectivity", () => {
+    vi.stubGlobal("navigator", { onLine: false });
+    const html = renderToStaticMarkup(createElement(OfflineBanner));
+    expect(html).toContain('role="status"');
+    expect(html).toContain("offline");
+  });
+
+  it("offers keyboard-selectable ratings and a concise read-only label", () => {
+    const interactive = renderToStaticMarkup(
+      createElement(StarRating, { rating: 3, onRatingChange: vi.fn() })
+    );
+    expect(interactive.match(/type="radio"/g)).toHaveLength(5);
+    expect(interactive.match(/checked=""/g)).toHaveLength(1);
+    const summary = renderToStaticMarkup(
+      createElement(StarRating, { rating: 3 })
+    );
+    expect(summary).toContain('aria-label="3 out of 5 stars"');
+    expect(summary).not.toContain("<input");
+  });
+});
