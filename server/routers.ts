@@ -438,6 +438,9 @@ export const appRouter = router({
             category: z.string().optional(),
             sellerId: z.number().optional(),
             sortBy: z.string().optional(),
+            minPrice: z.number().min(0).max(99999999.99).optional(),
+            maxPrice: z.number().min(0).max(99999999.99).optional(),
+            conditions: z.array(z.enum(["New", "Like New", "Good", "Fair", "Poor"])).max(5).optional(),
           })
           .optional()
       )
@@ -450,6 +453,9 @@ export const appRouter = router({
         const sortBy = input?.sortBy;
 
         const itemsList = await getPagedItems({
+          minPrice: input?.minPrice,
+          maxPrice: input?.maxPrice,
+          conditions: input?.conditions,
           limit: limit + 1,
           offset,
           search,

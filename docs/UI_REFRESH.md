@@ -4,6 +4,14 @@ Updated 23 December 2026. [Light homepage](home-light.png) · [Dark homepage](ho
 
 ## Where to start
 
+The marketplace was revised after the homepage release. [Desktop](marketplace-desktop.png) · [Phone layouts](marketplace-mobile.png) · [Dark theme](marketplace-dark.png). These local previews use sample data, including a short book listing without a photo to reflect the public inventory.
+
+- Listings use horizontal rows with aligned rupee amounts. On small screens, the price moves below the title, and filters open in a dialog.
+- Share a filtered view with a link such as `/marketplace?category=Books&condition=Good,New&min=100&max=500`. Prices include both limits. Selecting multiple conditions matches any selected value. The database applies these filters before pagination. No schema change is required.
+- The marketplace update passed the full test suite, including the previously unavailable database tests. A read-only check also confirmed that a ₹300 book in good condition matched the exact price range and fell outside the ₹299.99 cap.
+
+## Project setup
+
 - The product uses BorrowBox as named in the README. Older architecture notes refer to CampusCart. The site is for VIT Chennai students.
 - The app keeps React, Wouter, Tailwind, Radix and tRPC. No new packages or languages were installed. The Windows checkout had broken pnpm junctions after a folder move. Their targets now point to the existing packages inside node_modules.
 - Run `npm run dev` for the integrated application with configured services. Vite on its own serves the interface without the API, so a listings error is expected in that preview.

@@ -1,4 +1,4 @@
-import { eq, desc, and, or, sql, like, ilike, asc, lt, ne, inArray, isNull } from "drizzle-orm";
+import { eq, desc, and, or, sql, like, ilike, asc, lt, ne, inArray, isNull, gte, lte } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { users, items, deals, reviews, messages, item_reports, revoked_tokens, admin_actions, item_rejections, image_vision_cache, deal_events, user_pin_failures } from "../drizzle/schema";
@@ -265,6 +265,9 @@ export async function getItemsBySellerId(sellerId: number) {
 export async function getPagedItems(options: {
   limit: number;
   offset: number;
+  minPrice?: number;
+  maxPrice?: number;
+  conditions?: (typeof items.$inferSelect.condition)[];
   search?: string;
   category?: string;
   sellerId?: number;
@@ -277,6 +280,16 @@ export async function getPagedItems(options: {
 
   if (options.category && options.category !== "all") {
     conditions.push(eq(items.category, options.category));
+  }
+
+  if (options.minPrice !== undefined) {
+    conditions.push(gte(items.amount, String(options.minPrice)));
+  }
+  if (options.maxPrice !== undefined) {
+    conditions.push(lte(items.amount, String(options.maxPrice)));
+  }
+  if (options.conditions?.length) {
+    conditions.push(inArray(items.condition, options.conditions));
   }
 
   if (options.sellerId !== undefined) {
@@ -304,14 +317,14 @@ export async function getPagedItems(options: {
     .where(and(...conditions));
 
   if (options.sortBy === "price-low") {
-    query = query.orderBy(asc(sql`${items.amount}::numeric`)) as any;
+    query = query.orderBy(asc(items.amount), desc(items.id)) as any;
   } else if (options.sortBy === "price-high") {
-    query = query.orderBy(desc(sql`${items.amount}::numeric`)) as any;
+    query = query.orderBy(desc(items.amount), desc(items.id)) as any;
   } else if (options.sortBy === "oldest") {
-    query = query.orderBy(asc(items.createdAt)) as any;
+    query = query.orderBy(asc(items.createdAt), asc(items.id)) as any;
   } else {
     // Default to newest first
-    query = query.orderBy(desc(items.createdAt)) as any;
+    query = query.orderBy(desc(items.createdAt), desc(items.id)) as any;
   }
 
   const results = await query.limit(options.limit).offset(options.offset);

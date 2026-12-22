@@ -6,63 +6,55 @@ import { trpc } from "@/lib/trpc";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { getQueryKey } from "@trpc/react-query";
 import { Link, useLocation, useSearch } from "wouter";
+
 import {
   Search,
-  BookOpen,
-  Laptop,
-  Sofa,
-  Shirt,
-  Trophy,
-  Package,
-  LayoutGrid,
-  Edit2,
-  SearchX,
-  PackageOpen,
-  ArrowUpDown,
+  ArrowUpRight,
+  MapPin,
   ChevronDown,
   X,
-  AlertCircle,
   Plus,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { DesktopFilters, MobileFilters } from "@/components/MarketplaceFilters";
+import { ListingImage } from "@/components/ListingImage";
+import { price, readFilters, sorts } from "@/lib/marketplace";
 
-const categories = {
-  all: LayoutGrid,
-  Books: BookOpen,
-  Electronics: Laptop,
-  Furniture: Sofa,
-  Clothing: Shirt,
-  Sports: Trophy,
-  Other: Package,
-};
-const sorts = {
-  newest: "Newest first",
-  oldest: "Oldest first",
-  "price-low": "Lowest price",
-  "price-high": "Highest price",
-};
-const price = new Intl.NumberFormat("en-IN", {
-  style: "currency",
-  currency: "INR",
-  minimumFractionDigits: 0,
+const posted = new Intl.DateTimeFormat("en-IN", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  timeZone: "Asia/Kolkata",
 });
-const grid =
-  "grid gap-4 min-[360px]:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 md:gap-6";
 
 export default function Marketplace() {
   const { user } = useAuth();
   const [, navigate] = useLocation();
   const search = useSearch();
-  const params = new URLSearchParams(search);
-  const query = params.get("q")?.trim() || "";
-  const category =
-    Object.keys(categories).find(
-      key => key.toLowerCase() === params.get("category")?.toLowerCase()
-    ) || "all";
-  const sortBy =
-    Object.keys(sorts).find(key => key === params.get("sort")) || "newest";
-  const sellerId = params.get("mine") === "1" ? user?.id : undefined;
-  const filtered = !!(query || category !== "all" || sellerId);
+  const filters = readFilters(search, user?.id);
+  const {
+    search: query = "",
+    category,
+    sortBy,
+    sellerId,
+    minPrice,
+    maxPrice,
+    conditions,
+  } = filters;
+  const activeFilters: [string, Record<string, string>][] = [];
+  if (query) activeFilters.push(["“" + query + "”", { q: "" }]);
+  if (category !== "all") activeFilters.push([category, { category: "" }]);
+  if (minPrice !== undefined)
+    activeFilters.push(["From " + price.format(minPrice), { min: "" }]);
+  if (maxPrice !== undefined)
+    activeFilters.push(["Up to " + price.format(maxPrice), { max: "" }]);
+  for (const condition of conditions || []) {
+    activeFilters.push([
+      condition,
+      { condition: (conditions || []).filter(v => v !== condition).join(",") },
+    ]);
+  }
+  const filtered = activeFilters.length > 0;
   const [draft, setDraft] = useState(query);
   const [suggest, setSuggest] = useState(false);
   const [active, setActive] = useState(-1);
@@ -74,6 +66,7 @@ export default function Marketplace() {
   // Keep filters in history so returning from a listing restores the same search.
   function update(changes: Record<string, string>) {
     const next = new URLSearchParams(search);
+    if (changes.q !== undefined) setDraft(changes.q);
     for (const [key, value] of Object.entries(changes)) {
       if (value) next.set(key, value);
       else next.delete(key);
@@ -104,7 +97,6 @@ export default function Marketplace() {
     return () => document.removeEventListener("keydown", shortcut);
   }, []);
 
-  const filters = { search: query || undefined, category, sortBy, sellerId };
   const results = useInfiniteQuery({
     queryKey: getQueryKey(trpc.items.getAll, filters, "infinite"),
     initialPageParam: 0,
@@ -129,21 +121,32 @@ export default function Marketplace() {
     navigate("/item/" + id, { state: returnState });
   }
 
+  const summary = results.isPending
+    ? "Loading listings…"
+    : results.isError && !items.length
+      ? "Listings unavailable"
+      : items.length +
+        (items.length === 1 ? " listing" : " listings") +
+        (results.hasNextPage ? " shown" : "");
+  function reset() {
+    update({ category: "", condition: "", min: "", max: "", q: "" });
+  }
   return (
-    <div className="container py-6 sm:py-10">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">
-          Marketplace
-        </h1>
-        <Button asChild>
-          <Link href="/create-post">
-            <Plus />
-            List an item
-          </Link>
-        </Button>
-      </div>
-      <div className="flex flex-wrap gap-3">
-        <div className="relative w-full sm:w-auto sm:flex-1" role="search">
+    <div className="container pb-16">
+      <div className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-4 border-b py-5 md:gap-6 md:py-7 lg:grid-cols-[220px_1fr_auto] lg:gap-x-14">
+        <div>
+          <h1 className="font-sans text-[1.55rem] font-bold tracking-[-0.04em] sm:text-3xl">
+            Marketplace
+          </h1>
+          <p className="mt-1 flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground">
+            <MapPin className="size-3.5" aria-hidden />
+            VIT Chennai
+          </p>
+        </div>
+        <div
+          className="relative col-span-full row-start-2 min-w-0 lg:col-span-1 lg:col-start-2 lg:row-start-1"
+          role="search"
+        >
           <Search
             aria-hidden
             className="pointer-events-none absolute left-4 top-3.5 size-5 text-muted-foreground"
@@ -159,8 +162,8 @@ export default function Marketplace() {
             aria-activedescendant={
               suggestions[active] ? "suggestion-" + active : undefined
             }
-            placeholder="Search campus listings"
-            className="h-12 bg-card pl-12 pr-14 md:text-base"
+            placeholder="Search listings"
+            className="h-12 rounded-md border-input bg-card pl-12 pr-14 md:text-base"
             onFocus={() => setSuggest(true)}
             onBlur={() => {
               setSuggest(false);
@@ -176,6 +179,7 @@ export default function Marketplace() {
                 setSuggest(false);
                 setActive(-1);
               }
+              if (e.nativeEvent.isComposing) return;
               if (e.key === "Enter") {
                 if (suggestions[active]) openItem(suggestions[active].id);
                 else {
@@ -186,7 +190,10 @@ export default function Marketplace() {
               if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                 e.preventDefault();
                 setSuggest(true);
-                const n = Math.min(5, items.length);
+                const n =
+                  draft.trim() === query && query.length >= 2
+                    ? Math.min(5, items.length)
+                    : 0;
                 if (!n) return;
                 const index =
                   e.key === "ArrowDown"
@@ -223,7 +230,7 @@ export default function Marketplace() {
               id="suggestions"
               role="listbox"
               aria-label="Matching listings"
-              className="absolute top-full z-20 mt-2 max-h-60 w-full overflow-auto rounded-xl border bg-card p-1 shadow-md"
+              className="absolute top-full z-20 mt-2 max-h-60 w-full overflow-auto rounded-md border bg-card p-1 shadow-md"
             >
               {suggestions.map((item, i) => (
                 <li
@@ -242,215 +249,259 @@ export default function Marketplace() {
             </ul>
           )}
         </div>
-        <div className="relative flex-1 sm:flex-none">
-          <ArrowUpDown className="pointer-events-none absolute left-3 top-4 size-4 text-muted-foreground" />
-          <select
-            aria-label="Sort listings"
-            value={sortBy}
-            onChange={e => update({ sort: e.target.value })}
-            className="h-12 w-full cursor-pointer appearance-none rounded-lg border border-input bg-card px-10 text-sm font-medium"
-          >
-            {Object.entries(sorts).map(([key, label]) => (
-              <option key={key} value={key}>
-                {label}
-              </option>
-            ))}
-          </select>
-          <ChevronDown className="pointer-events-none absolute right-3 top-4 size-4" />
+
+        <Button
+          asChild
+          className="rounded-md bg-foreground text-background hover:bg-foreground/85 sm:h-12 sm:has-[>svg]:px-5"
+        >
+          <Link href="/create-post">
+            <Plus aria-hidden className="max-[365px]:hidden" />
+            List an item
+          </Link>
+        </Button>
+      </div>
+      <div className="grid gap-8 md:grid-cols-[190px_minmax(0,1fr)] md:pt-6 lg:grid-cols-[220px_minmax(0,1fr)] lg:gap-14">
+        <div className="hidden pt-3 md:block">
+          <DesktopFilters filters={filters} update={update} />
         </div>
-        {user && (
-          <button
-            aria-pressed={!!sellerId}
-            onClick={() => update({ mine: sellerId ? "" : "1" })}
-            className="rounded-lg border bg-card px-3 text-sm font-semibold hover:border-primary aria-pressed:border-primary aria-pressed:bg-muted aria-pressed:text-primary"
-          >
-            My listings
-          </button>
-        )}
-      </div>
-      <div
-        role="group"
-        aria-label="Categories"
-        className="mt-4 flex gap-2 overflow-x-auto p-1 -mx-1 pb-3 sm:flex-wrap"
-      >
-        {Object.entries(categories).map(([name, Icon]) => (
-          <button
-            key={name}
-            aria-pressed={category === name}
-            onClick={() => update({ category: name === "all" ? "" : name })}
-            className="flex min-h-11 shrink-0 items-center gap-2 rounded-full border bg-card px-4 text-sm font-medium transition-colors hover:border-primary aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground"
-          >
-            <Icon className="size-4" />
-            {name === "all" ? "All items" : name}
-          </button>
-        ))}
-      </div>
-      <div className="mb-5 mt-2 flex min-h-11 items-center justify-between border-t pt-4">
-        <p role="status" className="text-sm font-medium text-muted-foreground">
-          {results.isPending
-            ? "Loading listings…"
-            : results.isError && !items.length
-              ? "Listings unavailable"
-              : items.length +
-                " " +
-                (items.length === 1 ? "listing" : "listings") +
-                (results.hasNextPage ? " shown" : "")}
-        </p>
-        {filtered && (
-          <Button
-            variant="ghost"
-            onClick={() => {
-              setDraft("");
-              navigate("/marketplace", { replace: true });
-            }}
-          >
-            <X />
-            Clear filters
-          </Button>
-        )}
-      </div>
-      {results.isPending ? (
-        <div className={grid} aria-hidden>
-          {Array.from({ length: 8 }, (_, i) => (
-            <div
-              key={i}
-              className="overflow-hidden rounded-xl border bg-card motion-safe:animate-pulse"
-            >
-              <div className="aspect-[4/3] bg-muted" />
-              <div className="m-4 h-5 rounded bg-muted" />
-              <div className="m-4 h-4 w-1/2 rounded bg-muted" />
+        <section aria-label="Marketplace results" className="min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-x-2 border-b py-1 md:pt-0">
+            <MobileFilters filters={filters} update={update} />
+            <div className="hidden min-h-11 items-center gap-4 md:flex">
+              <p role="status" className="font-semibold">
+                {summary}
+              </p>
             </div>
-          ))}
-        </div>
-      ) : !items.length ? (
-        <div className="flex flex-col items-center gap-4 rounded-xl border bg-card px-5 py-16 text-center">
-          {results.isError ? (
-            <AlertCircle className="size-10 text-destructive" />
-          ) : filtered ? (
-            <SearchX className="size-10 text-primary" />
-          ) : (
-            <PackageOpen className="size-10 text-primary" />
-          )}
-          <h2 className="text-xl font-semibold">
-            {results.isError
-              ? "We couldn’t load listings"
-              : filtered
-                ? "No matching listings"
-                : "No listings yet"}
-          </h2>
-          <p className="max-w-md text-muted-foreground">
-            {results.isError
-              ? "Check your connection and try again."
-              : filtered
-                ? "Try a different search or clear your filters to see all items."
-                : "Have something you no longer need? List it for other students on campus."}
-          </p>
-          {results.isError ? (
-            <Button
-              onClick={() => results.refetch()}
-              disabled={results.isFetching}
-            >
-              Try again
-            </Button>
-          ) : (
-            !filtered && (
-              <Button asChild>
-                <Link href="/create-post">List an item</Link>
-              </Button>
-            )
-          )}
-        </div>
-      ) : (
-        <>
-          <div className={grid}>
-            {items.map(item => {
-              const Icon =
-                categories[item.category as keyof typeof categories] || Package;
-              return (
-                <article
-                  key={item.id}
-                  className="relative flex min-w-0 flex-col overflow-hidden rounded-xl border bg-card transition-colors hover:border-primary focus-within:ring-2 focus-within:ring-primary"
+            <div className="flex items-center gap-4">
+              {user && (
+                <label className="hidden min-h-11 cursor-pointer items-center gap-2 text-sm font-medium md:flex">
+                  <input
+                    className="size-4 accent-primary"
+                    type="checkbox"
+                    checked={!!sellerId}
+                    onChange={() => update({ mine: sellerId ? "" : "1" })}
+                  />
+                  My listings
+                </label>
+              )}
+              <label className="relative flex min-h-11 items-center gap-2 text-sm">
+                <span className="hidden text-muted-foreground sm:inline">
+                  Sort by
+                </span>
+                <select
+                  aria-label="Sort listings"
+                  value={sortBy}
+                  onChange={e => update({ sort: e.target.value })}
+                  className="h-11 appearance-none bg-transparent pr-6 font-semibold hover:text-primary"
                 >
-                  <Link
-                    href={"/item/" + item.id}
-                    state={returnState}
-                    className="group flex flex-1 flex-col"
-                    onFocus={() =>
-                      utils.items.getById.prefetch({ id: item.id })
+                  {Object.entries(sorts).map(([key, label]) => (
+                    <option
+                      className="bg-card text-foreground"
+                      key={key}
+                      value={key}
+                    >
+                      {label}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-0 size-4" />
+              </label>
+            </div>
+          </div>
+          <div className="flex items-center justify-between gap-2 pt-3 text-[13px] text-muted-foreground md:hidden">
+            <p role="status">{summary}</p>
+            {user && (
+              <label className="flex min-h-9 cursor-pointer items-center gap-2 font-semibold text-foreground">
+                <input
+                  type="checkbox"
+                  className="size-4 accent-primary"
+                  checked={!!sellerId}
+                  onChange={() => update({ mine: sellerId ? "" : "1" })}
+                />
+                My listings
+              </label>
+            )}
+          </div>
+          {filtered && (
+            <div className="flex flex-wrap items-center gap-2 pt-4">
+              {activeFilters.map(([label, changes], index) => (
+                <button
+                  key={index}
+                  className="inline-flex min-h-9 max-w-full items-center gap-2 rounded bg-muted px-2.5 text-sm font-medium hover:text-primary"
+                  aria-label={"Remove filter: " + label}
+                  onClick={() => update(changes)}
+                >
+                  <span className="truncate">{label}</span>
+                  <X className="size-3.5 shrink-0" />
+                </button>
+              ))}
+              {activeFilters.length > 1 && (
+                <button
+                  className="min-h-10 px-2 text-sm font-semibold underline underline-offset-4"
+                  onClick={reset}
+                >
+                  Clear all
+                </button>
+              )}
+            </div>
+          )}
+
+          {results.isPending ? (
+            <div aria-hidden className="divide-y">
+              {[0, 1, 2].map(i => (
+                <div
+                  key={i}
+                  className="flex gap-5 py-6 motion-safe:animate-pulse"
+                >
+                  <div className="aspect-[4/3] w-28 rounded bg-muted sm:w-44" />
+                  <div className="flex-1 space-y-4 py-2">
+                    <div className="h-4 w-2/3 bg-muted" />
+                    <div className="h-3 w-1/3 bg-muted" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : !items.length ? (
+            <div className="max-w-lg py-10 sm:py-14">
+              <h2 className="font-sans text-xl font-bold">
+                {results.isError
+                  ? "Listings couldn’t load"
+                  : filtered
+                    ? "No matching listings"
+                    : sellerId
+                      ? "You have no active listings"
+                      : "Nothing listed on campus yet"}
+              </h2>
+              <p className="mt-2 mb-4 text-sm leading-relaxed text-muted-foreground">
+                {results.isError
+                  ? "Check your connection or try again in a moment."
+                  : filtered
+                    ? "Try a broader search or remove a filter."
+                    : "New items will appear here when they’re posted."}
+              </p>
+              {results.isError ? (
+                <Button
+                  onClick={() => results.refetch()}
+                  disabled={results.isFetching}
+                >
+                  Try again
+                </Button>
+              ) : filtered ? (
+                <Button variant="outline" onClick={reset}>
+                  Clear filters
+                </Button>
+              ) : sellerId ? (
+                <Button variant="outline" onClick={() => update({ mine: "" })}>
+                  Browse all listings
+                </Button>
+              ) : (
+                <Link
+                  className="font-semibold text-primary underline underline-offset-4"
+                  href="/create-post"
+                >
+                  List the first item
+                </Link>
+              )}
+            </div>
+          ) : (
+            <>
+              <ul className="divide-y border-b">
+                {items.map((item, index) => {
+                  const date = new Date(item.createdAt);
+                  const own = user?.id === item.sellerId;
+                  return (
+                    <li key={item.id} className="relative">
+                      <Link
+                        href={"/item/" + item.id}
+                        state={returnState}
+                        className="group grid grid-cols-[30%_minmax(0,1fr)] items-start gap-4 py-5 sm:grid-cols-[minmax(9rem,21%)_minmax(0,1fr)_auto] sm:gap-6 sm:py-6"
+                        onFocus={() =>
+                          utils.items.getById.prefetch({ id: item.id })
+                        }
+                      >
+                        <ListingImage item={item} eager={index < 3} />
+                        <div className="min-w-0 self-stretch flex flex-col">
+                          <h2 className="line-clamp-2 break-words font-sans text-base leading-snug font-bold tracking-[-0.02em] group-hover:underline group-hover:underline-offset-4 sm:text-xl">
+                            {item.title}
+                          </h2>
+                          <p className="mt-1 font-bold tabular-nums sm:hidden">
+                            {price.format(Number(item.amount))}
+                          </p>
+                          <p className="mt-1.5 text-xs font-medium text-muted-foreground sm:text-[13px]">
+                            {[item.category, item.condition]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </p>
+                          {item.description && (
+                            <p className="mt-2 hidden text-sm leading-relaxed break-words text-muted-foreground sm:line-clamp-2">
+                              {item.description}
+                            </p>
+                          )}
+                          <p className="mt-auto pt-3 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs text-muted-foreground sm:text-[13px]">
+                            {item.sellerName && (
+                              <span className="max-w-full truncate font-medium">
+                                {own ? "Your listing" : item.sellerName}
+                              </span>
+                            )}
+                            {item.sellerName && <span aria-hidden>·</span>}
+                            <time dateTime={date.toISOString()}>
+                              {posted.format(date)}
+                            </time>
+                          </p>
+                        </div>
+                        <div className="hidden self-stretch flex-col items-end justify-between gap-3 sm:flex">
+                          <p className="text-xl font-bold tracking-tight tabular-nums">
+                            {price.format(Number(item.amount))}
+                          </p>
+                          {!own && (
+                            <span
+                              aria-hidden="true"
+                              className="inline-flex items-center gap-1 text-sm font-semibold text-primary group-hover:underline"
+                            >
+                              View listing <ArrowUpRight className="size-4" />
+                            </span>
+                          )}
+                        </div>
+                      </Link>
+                      {own && (
+                        <Link
+                          href={"/edit-post/" + item.id}
+                          aria-label={"Edit " + item.title}
+                          className="mb-3 -mt-4 inline-flex min-h-11 items-center text-sm font-semibold text-primary hover:underline sm:absolute sm:right-0 sm:bottom-3 sm:m-0"
+                        >
+                          Edit listing
+                        </Link>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+              <div className="mt-8 space-y-3 text-center">
+                {results.isError && (
+                  <p role="alert">Couldn’t load listings. Please try again.</p>
+                )}
+                {(results.hasNextPage || results.isError) && (
+                  <Button
+                    variant="outline"
+                    disabled={results.isFetching}
+                    onClick={() =>
+                      results.isError && !results.isFetchNextPageError
+                        ? results.refetch()
+                        : results.fetchNextPage()
                     }
                   >
-                    <div className="relative grid aspect-[4/3] place-items-center overflow-hidden bg-muted">
-                      <Icon
-                        className="size-10 text-muted-foreground"
-                        aria-hidden
-                      />
-                      {item.imageUrl && (
-                        <img
-                          src={item.imageUrl}
-                          alt=""
-                          loading="lazy"
-                          onError={e => (e.currentTarget.hidden = true)}
-                          className="absolute inset-0 size-full bg-muted object-cover"
-                        />
-                      )}
-                    </div>
-                    <div className="flex flex-1 flex-col p-3 sm:p-4">
-                      <span className="text-xs text-muted-foreground">
-                        {[item.category, item.condition]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </span>
-                      <h2 className="mb-3 mt-1 line-clamp-2 break-words text-base sm:text-lg font-semibold group-hover:text-primary">
-                        {item.title}
-                      </h2>
-                      <p className="mt-auto text-lg font-bold tabular-nums">
-                        {price.format(Number(item.amount))}
-                      </p>
-                    </div>
-                  </Link>
-                  {user?.id === item.sellerId && (
-                    <Button
-                      asChild
-                      variant="outline"
-                      size="icon"
-                      className="absolute right-2 top-2 bg-card"
-                    >
-                      <Link
-                        href={"/edit-post/" + item.id}
-                        aria-label={"Edit " + item.title}
-                      >
-                        <Edit2 />
-                      </Link>
-                    </Button>
-                  )}
-                </article>
-              );
-            })}
-          </div>
-          <div className="mt-8 space-y-3 text-center">
-            {results.isError && (
-              <p role="alert">Couldn’t load listings. Please try again.</p>
-            )}
-            {(results.hasNextPage || results.isError) && (
-              <Button
-                variant="outline"
-                disabled={results.isFetching}
-                onClick={() =>
-                  results.isError && !results.isFetchNextPageError
-                    ? results.refetch()
-                    : results.fetchNextPage()
-                }
-              >
-                {results.isFetching
-                  ? "Loading…"
-                  : results.isError
-                    ? "Try again"
-                    : "Load more"}
-              </Button>
-            )}
-          </div>
-        </>
-      )}
+                    {results.isFetching
+                      ? "Loading…"
+                      : results.isError
+                        ? "Try again"
+                        : "Load more"}
+                  </Button>
+                )}
+              </div>
+            </>
+          )}
+        </section>
+      </div>
     </div>
   );
 }

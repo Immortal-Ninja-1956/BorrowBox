@@ -1,3 +1,4 @@
+import { ListingImage } from "@/components/ListingImage";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { Link, useLocation, useParams } from "wouter";
@@ -8,7 +9,6 @@ import {
   Loader2,
   AlertCircle,
   Share2,
-  Package,
   Check,
   ChevronRight,
   Star,
@@ -229,21 +229,7 @@ export default function ItemDetail() {
         </Button>
       </div>
       <div className="grid items-start gap-6 md:grid-cols-2 md:gap-10 lg:gap-14">
-        <div className="relative grid aspect-[4/3] place-items-center overflow-hidden rounded-xl border bg-muted md:aspect-square">
-          <div className="text-center text-muted-foreground">
-            <Package className="mx-auto mb-3 size-12" />
-            No photo available
-          </div>
-          {item.imageUrl && (
-            <img
-              key={item.imageUrl}
-              src={item.imageUrl}
-              alt={item.title}
-              onError={e => (e.currentTarget.hidden = true)}
-              className="absolute inset-0 size-full bg-muted object-contain"
-            />
-          )}
-        </div>
+        <ListingImage item={item} detail />
         <section className="min-w-0">
           <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
             {item.category && (
@@ -271,13 +257,13 @@ export default function ItemDetail() {
                   : "Unavailable"}
             </span>
           </div>
-          <h1 className="mt-3 break-words text-3xl font-bold tracking-tight lg:text-4xl">
+          <h1 className="mt-3 break-words font-sans text-3xl font-bold tracking-tight lg:text-4xl">
             {item.title}
           </h1>
           <div className="my-5 flex flex-wrap items-center gap-4">
             <p className="text-2xl font-semibold tabular-nums">{price}</p>
             {item.condition && (
-              <span className="rounded-md bg-muted px-3 py-1.5 text-sm">
+              <span className="border-l pl-4 text-sm text-muted-foreground">
                 Condition · {item.condition}
               </span>
             )}
@@ -285,7 +271,7 @@ export default function ItemDetail() {
           {sellerProfile && (
             <Link
               href={"/user/" + item.sellerId}
-              className="mb-5 flex items-center gap-3 rounded-xl border bg-card p-4 transition-colors hover:border-primary"
+              className="mb-5 flex items-center gap-3 border-y py-4 hover:text-primary"
             >
               <span
                 aria-hidden
