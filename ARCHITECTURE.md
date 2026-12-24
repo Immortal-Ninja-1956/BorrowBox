@@ -29,7 +29,7 @@ flowchart LR
 
 ## Client structure
 
-[main.tsx](client/src/main.tsx) creates the TanStack Query client and tRPC batch link. Both ends use SuperJSON. [App.tsx](client/src/App.tsx) owns the route switch, lazy page imports, theme, skip link, route focus, and reduced-motion configuration. [Navbar.tsx](client/src/components/Navbar.tsx) provides desktop and mobile navigation.
+[main.tsx](client/src/main.tsx) creates the TanStack Query client and tRPC batch link. Both ends use SuperJSON and support up to 20 calls per batch. [Operation limits](docs/CAMPUS_VERIFICATION.md) apply separately to each call after authorization. [App.tsx](client/src/App.tsx) owns the route switch, lazy page imports, theme, skip link, route focus, and reduced-motion configuration. [Navbar.tsx](client/src/components/Navbar.tsx) provides desktop and mobile navigation.
 
 | Routes | Responsibility |
 | --- | --- |
@@ -96,7 +96,7 @@ The schema declares a GIN index for full-text search plus indexes for status, ca
 1. [The upload route](server/upload.ts) authenticates and bounds a single multipart photo. Sharp verifies the still image, applies orientation, removes metadata and produces WebP. [Vision](server/vision.ts) checks those bytes using the hash caches and Google Cloud Vision. If moderation is unavailable, the upload stops.
 2. [The registry](server/media.ts) records the owner, generated storage key and decision. [Storage](server/storage.ts) writes the normalized photo locally or to Cloudinary. The browser uses the returned ID for attachment. The API also recognizes the exact registered URL for older clients. Legacy references can remain on the same listing.
 3. The listing procedure checks ownership and text moderation. Listing and review writes lock the media record before attachment. Pending reviews retain rejected photos. The cleanup job checks references under lock before claiming unused files and retries failed removals. Reports against published items use `item_reports`.
-4. On creation, a seller without WhatsApp verification can have one non-deleted listing. The OTP procedure stores a hash and ten-minute expiry. Development prints a simulated message. The production branch logs an event but does not send a WhatsApp message.
+4. Confirmed campus accounts can submit five listing attempts per hour. The [WhatsApp challenge service](server/whatsapp.ts) has no delivery provider. Both legacy verification routes refuse requests. Profile and listing flows require no phone number, and seller contact stays in deal chat.
 5. Price suggestions use the median of historical matches. The query starts with title and category, then tries title alone and finally category alone. The seller chooses whether to use the suggestion.
 
 ## Deal lifecycle
@@ -110,7 +110,7 @@ sequenceDiagram
     participant Seller
     Buyer->>API: Express interest in an open item
     API-->>Buyer: OPEN deal with a snapshot of the price
-    Buyer->>Seller: Arrange pickup through chat or WhatsApp
+    Buyer->>Seller: Arrange pickup through deal chat
     Seller->>API: Mark meetup arranged (Shipped)
     Seller->>API: Mark item handed over (DELIVERED)
     Buyer->>API: Confirm receipt (CONFIRMED)
@@ -134,6 +134,7 @@ sequenceDiagram
 
 | Area | Tables | Representative procedures |
 | --- | --- | --- |
+| Request limits | `operation_limits` | Per-operation PostgreSQL counters and expiry cleanup. Transport and failed bearer guards are per process. |
 | Accounts and sessions | `users`, `revoked_tokens`, `revoked_sessions` | `auth.me`, `auth.clearSession`, `user.getProfile`, `user.updateProfile`, `user.deleteAccount` |
 | Listings | `items`, `media_assets`, `image_vision_cache` | `items.getAll`, `items.getById`, `items.getPriceSuggestion`, `items.create`, `items.update`, `items.delete` |
 | Exchanges | `deals`, `deal_events`, `user_pin_failures` | `deals.create`, `deals.updateStatus`, `deals.getEvents`, `deals.confirmDelivery`, `deals.raiseDispute` |
