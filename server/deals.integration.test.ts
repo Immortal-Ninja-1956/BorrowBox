@@ -113,7 +113,7 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
       await old.end();
       await admin`DROP DATABASE ${admin(upgrade)}`;
     }
-  });
+  }, 30000);
 
 
   it("records one receipt after delivery and rejects competing or unauthorized changes", async () => {
@@ -158,18 +158,22 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
   });
 
   it.each(["buyer", "seller", "admin"])("reconciles a reservation cancelled by %s", async actor => {
-    const { buy, sell, third, key, deliver, deal, item } = await fixture();
+    const { buy, sell, third, key, deliver, deal, item, seller, itemId } = await fixture();
     await deliver();
+    const browse = async () => (await buy.items.getAll({ sellerId: seller.id })).items;
+    expect(await browse()).toHaveLength(0);
     if (actor === "admin") await third.admin.deleteDeal(key);
     else await (actor === "buyer" ? buy : sell).deals.cancel(key);
     expect((await item()).status).toBe("OPEN");
     expect((await deal()).status).toBe("CANCELLED");
     await expect(deliver()).rejects.toThrow();
     expect((await buy.deals.getEvents(key)).at(-1)?.toStatus).toBe("CANCELLED");
+    expect(await browse()).toMatchObject([{ id: itemId }]);
+    await expect(buy.deals.create({ itemId })).resolves.toMatchObject({ success: true });
   });
 
   it.each(["OPEN", "Contacted", "Shipped"] as const)("expires stale %s once and records the event", async status => {
-    const { itemId, dealId, deal, item, buy, key } = await fixture();
+    const { itemId, dealId, deal, item, buy, key, seller } = await fixture();
     await sql`UPDATE deals SET status=${status}, "createdAt"=now()-interval '8 days',
       "updatedAt"=now()-interval '8 days' WHERE id=${dealId}`;
     await sql`UPDATE items SET status=${status} WHERE id=${itemId}`;
@@ -177,6 +181,8 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     expect((await deal()).status).toBe("CANCELLED");
     expect((await item()).status).toBe("OPEN");
     expect(await buy.deals.getEvents(key)).toHaveLength(1);
+    expect((await buy.items.getAll({ sellerId: seller.id })).items).toMatchObject([{ id: itemId }]);
+    await expect(buy.deals.create({ itemId })).resolves.toMatchObject({ success: true });
   });
 
   it("keeps a frozen shipped reservation unavailable during cleanup", async () => {
@@ -235,6 +241,137 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     await expect(sell.deals.confirmWithPin({ dealId: loser.dealId,
       pin: loser === key ? firstPin.pin : secondPin.pin })).rejects.toThrow();
     expect((await item()).status).toBe("SOLD");
+  });
+
+
+  it("completes the two-account purchase, records one deliberate reveal and permits review", async () => {
+    const { sell, buy, third, key, itemId, seller, deliver, item, deal } = await fixture();
+    await sell.deals.updateStatus({ ...key, status: "Shipped" });
+    await deliver();
+    await buy.deals.confirmDelivery(key);
+    await buy.deals.getById({ id: key.dealId });
+    expect((await buy.deals.getUpiQrCode(key)).qrCode).toContain("am=150.25");
+    await expect(sell.deals.getMyDealPin(key)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(third.deals.getMyDealPin(key)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect((await deal()).pinViewedAt).toBeNull();
+    const pins = await Promise.all([buy.deals.getMyDealPin(key), buy.deals.getMyDealPin(key)]);
+    expect(pins.map(p => p.viewedBefore).sort()).toEqual([false, true]);
+    expect(pins[0].pin).toMatch(/^\d{6}$/);
+    expect(pins[1].pin).toBe(pins[0].pin);
+    const viewed = (await deal()).pinViewedAt;
+    expect(viewed).toBeTruthy();
+    await buy.deals.getMyDealPin(key);
+    expect((await deal()).pinViewedAt).toEqual(viewed);
+    const input = { ...key, pin: pins[0].pin };
+    await expect(buy.deals.confirmWithPin(input)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    const results = await Promise.allSettled([sell.deals.confirmWithPin(input), sell.deals.confirmWithPin(input)]);
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    expect((await deal()).status).toBe("PAID");
+    expect((await item()).status).toBe("SOLD");
+    expect((await buy.deals.getEvents(key)).at(-1)).toMatchObject({
+      actorId: seller.id, fromStatus: "CONFIRMED", toStatus: "PAID",
+    });
+    await expect(buy.deals.getMyDealPin(key)).rejects.toThrow();
+    await expect(buy.deals.cancel(key)).rejects.toThrow();
+    await expect(third.admin.deleteDeal(key)).rejects.toThrow();
+    await expect(third.deals.create({ itemId })).rejects.toThrow();
+    await buy.reviews.create({ ...key, rating: 5 });
+    expect(await sell.reviews.getByDeal(key)).toHaveLength(1);
+  });
+
+  it.each(["OPEN", "Contacted", "Shipped", "DELIVERED", "CONFIRMED", "DISPUTED", "NEEDS_ATTENTION", "CANCELLED", "PAID"] as const)(
+    "refuses PIN access and completion without buyer confirmation in %s", async status => {
+      const { buy, sell, key, dealId, itemId, deal } = await fixture();
+      await sql`UPDATE deals SET status=${status} WHERE id=${dealId}`;
+      await sql`UPDATE items SET status='DELIVERED' WHERE id=${itemId}`;
+      await expect(buy.deals.getMyDealPin(key)).rejects.toThrow();
+      await expect(sell.deals.confirmWithPin({ ...key, pin: "111111" })).rejects.toThrow();
+      await expect(buy.deals.markPaid(key)).rejects.toThrow();
+      expect(await deal()).toMatchObject({ status, pinAttempts: 0, pinViewedAt: null });
+    },
+  );
+
+  it("preserves buyer completion after receipt without requiring a UPI profile", async () => {
+    const { buy, sell, seller, buyer, key, deliver, item } = await fixture();
+    await sql`UPDATE users SET "upiId"=null, "upiName"=null WHERE id=${seller.id}`;
+    await deliver();
+    await expect(buy.deals.markPaid(key)).rejects.toThrow();
+    await buy.deals.confirmDelivery(key);
+    expect((await buy.deals.getUpiQrCode(key)).qrCode).toBeNull();
+    await expect(sell.deals.markPaid(key)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await buy.deals.markPaid(key);
+    expect((await item()).status).toBe("SOLD");
+    expect((await buy.deals.getEvents(key)).at(-1)?.actorId).toBe(buyer.id);
+    await expect(buy.deals.markPaid(key)).rejects.toThrow();
+  });
+
+  it("never records a failed reveal or accepts a locked PIN", async () => {
+    const { buy, sell, key, dealId, deliver, deal } = await fixture();
+    await deliver();
+    await buy.deals.confirmDelivery(key);
+    const original = (await deal()).pinEncrypted;
+    await sql`UPDATE deals SET "pinEncrypted"=null WHERE id=${dealId}`;
+    await expect(buy.deals.getMyDealPin(key)).rejects.toThrow();
+    expect((await deal()).pinViewedAt).toBeNull();
+    await sql`UPDATE deals SET "pinEncrypted"=${original} WHERE id=${dealId}`;
+    const { pin } = await buy.deals.getMyDealPin(key);
+    const wrong = pin === "000000" ? "111111" : "000000";
+    for (let i = 0; i < 3; i++) {
+      await expect(sell.deals.confirmWithPin({ ...key, pin: wrong })).rejects.toThrow();
+    }
+    expect((await deal()).pinLockedAt).toBeTruthy();
+    await expect(sell.deals.confirmWithPin({ ...key, pin })).rejects.toThrow(/locked/);
+    expect((await deal()).status).toBe("CONFIRMED");
+  });
+
+
+  it("revalidates seller PIN completion against cancellation and leaves a consistent event trail", async () => {
+    const { buy, sell, key, deliver, item, deal } = await fixture();
+    await deliver();
+    await buy.deals.confirmDelivery(key);
+    const { pin } = await buy.deals.getMyDealPin(key);
+    const results = await Promise.allSettled([
+      sell.deals.confirmWithPin({ ...key, pin }), buy.deals.cancel(key),
+    ]);
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    const paid = results[0].status === "fulfilled";
+    expect((await item()).status).toBe(paid ? "SOLD" : "OPEN");
+    expect((await deal()).status).toBe(paid ? "PAID" : "CANCELLED");
+    expect((await buy.deals.getEvents(key)).map(e => e.toStatus))
+      .toEqual(["DELIVERED", "CONFIRMED", paid ? "PAID" : "CANCELLED"]);
+  });
+
+  it.each(["DISPUTED", "NEEDS_ATTENTION"] as const)("freezes payment in %s until a new handoff", async status => {
+    const { buy, sell, key, dealId, deliver, deal } = await fixture();
+    await deliver();
+    await buy.deals.confirmDelivery(key);
+    const previous = await buy.deals.getMyDealPin(key);
+    const oldHash = (await deal()).pinHash;
+    if (status === "DISPUTED") {
+      await buy.deals.raiseDispute(key);
+      expect((await deal()).pinHash).not.toBe(oldHash);
+      expect((await deal()).pinViewedAt).toBeNull();
+    } else {
+      // A legacy attention flag can coexist with a previous receipt.
+      await sql`UPDATE deals SET status='NEEDS_ATTENTION' WHERE id=${dealId}`;
+    }
+    await expect(buy.deals.getMyDealPin(key)).rejects.toThrow();
+    await expect(buy.deals.markPaid(key)).rejects.toThrow();
+    await expect(sell.deals.confirmWithPin({ ...key, pin: previous.pin })).rejects.toThrow();
+    expect((await deal()).pinAttempts).toBe(0);
+    expect((await buy.deals.getUpiQrCode(key)).qrCode).toBeNull();
+    expect((await buy.deals.getById({ id: dealId })).upiQrCode).toBeNull();
+    expect((await buy.deals.getByBuyer())[0].upiQrCode).toBeNull();
+    await expect(buy.deals.confirmDelivery(key)).rejects.toThrow();
+    await deliver();
+    expect(await deal()).toMatchObject({ buyerConfirmed: 0, upiQrCode: null });
+    await expect(buy.deals.getMyDealPin(key)).rejects.toThrow();
+    await expect(buy.deals.markPaid(key)).rejects.toThrow();
+    await buy.deals.confirmDelivery(key);
+    const replacement = await buy.deals.getMyDealPin(key);
+    if (status === "DISPUTED") expect(replacement.viewedBefore).toBe(false);
+    await sell.deals.confirmWithPin({ ...key, pin: replacement.pin });
+    expect((await deal()).status).toBe("PAID");
   });
 
   it("enforces one paid deal per listing even for concurrent direct writes", async () => {

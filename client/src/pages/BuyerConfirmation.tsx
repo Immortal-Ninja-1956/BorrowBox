@@ -2,6 +2,7 @@ import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { useLocation, useParams } from "wouter";
 import { trpc } from "@/lib/trpc";
+import { canCompleteDeal, isDealFrozen } from "@shared/dealLifecycle";
 import {
   ArrowLeft,
   Loader2,
@@ -29,13 +30,65 @@ import { Input } from "@/components/ui/input";
 import { usePageMetadata } from "@/_core/hooks/usePageMetadata";
 import DealTimeline from "@/components/dashboard/DealTimeline";
 
+// Local to this deal and PIN generation. Never prefetch or cache the plaintext.
+function PinReveal({ dealId }: { dealId: number }) {
+  const { client } = trpc.useUtils();
+  const [pin, setPin] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  async function reveal() {
+    setLoading(true);
+    try {
+      const result = await client.deals.getMyDealPin.query({ dealId });
+      setPin(result.pin);
+    } catch {
+      toast.error("Could not reveal the PIN. Check the deal status and try again.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return !pin ? (
+    <Button
+      size="lg"
+      onClick={reveal}
+      disabled={loading}
+      className="w-full md:w-auto font-semibold"
+    >
+      <Eye className="w-4 h-4 mr-2" />
+      {loading ? "Loading PIN..." : "Reveal my PIN"}
+    </Button>
+  ) : (
+    <div className="space-y-4">
+      <div className="flex justify-center items-center gap-2 sm:gap-3 py-4">
+        {pin
+          .split("")
+          .map((digit, i) => (
+            <div
+              key={i}
+              className="w-11 h-14 sm:w-14 sm:h-16 rounded-xl bg-card border-2 border-primary/50 text-primary font-bold text-2xl sm:text-3xl flex items-center justify-center shadow-lg font-tabular"
+            >
+              {digit}
+            </div>
+          ))}
+      </div>
+      <Button
+        type="button"
+        variant="outline"
+        onClick={() => setPin(null)}
+      >
+        Hide PIN
+      </Button>
+    </div>
+  );
+}
+
 export default function BuyerConfirmation() {
   const { isAuthenticated, user, loading: authLoading } = useAuth();
   const [, setLocation] = useLocation();
   const { dealId } = useParams<{ dealId: string }>();
   const dealIdNum = parseInt(dealId || "0");
 
-  const [pinVisible, setPinVisible] = useState(false);
   const [utr, setUtr] = useState("");
 
   const {
@@ -68,27 +121,11 @@ export default function BuyerConfirmation() {
       : "Delivery confirmation",
     "Confirm item delivery, access the secure UPI QR code, and complete your purchase handshake."
   );
-  const {
-    data: qrData,
-    refetch: refetchQr,
-    isError: qrError,
-  } = trpc.deals.getUpiQrCode.useQuery(
-    { dealId: dealIdNum },
-    { enabled: !!deal?.buyerConfirmed }
-  );
-
-  const { data: pinData, refetch: refetchPin } =
-    trpc.deals.getMyDealPin.useQuery(
-      { dealId: dealIdNum },
-      { enabled: !!deal && !["CANCELLED", "PAID"].includes(deal.status) }
-    );
 
   const confirmDeliveryMutation = trpc.deals.confirmDelivery.useMutation({
     onSuccess: () => {
-      toast.success("Delivery confirmed! UPI QR code is ready for payment.");
+      toast.success("Delivery confirmed!");
       refetchDeal();
-      refetchQr();
-      refetchPin();
     },
     onError: error => {
       toast.error("Failed to confirm delivery: " + error.message);
@@ -96,10 +133,9 @@ export default function BuyerConfirmation() {
   });
 
   const raiseDisputeMutation = trpc.deals.raiseDispute.useMutation({
-    onSuccess: () => {
+    onSuccess: async () => {
       toast.success("Dispute raised. The PIN has been regenerated.");
-      refetchDeal();
-      refetchPin();
+      await refetchDeal();
     },
     onError: error => {
       toast.error("Failed to raise dispute: " + error.message);
@@ -173,7 +209,7 @@ export default function BuyerConfirmation() {
   }
 
   const isDelivered = deal.status === "DELIVERED";
-  const isConfirmed = deal.buyerConfirmed === 1;
+  const isConfirmed = canCompleteDeal(deal) && deal.item.status === "DELIVERED" && !deal.item.deletedAt;
   const isPaid = deal.status === "PAID";
   const isDisputed = deal.status === "DISPUTED";
   const needsAttention = deal.status === "NEEDS_ATTENTION";
@@ -196,7 +232,7 @@ export default function BuyerConfirmation() {
               Delivery confirmation
             </h1>
           </div>
-          {!isPaid && deal.status !== "CANCELLED" && (
+          {!isPaid && !isDisputed && deal.status !== "CANCELLED" && (
             <AlertDialog>
               <AlertDialogTrigger asChild>
                 <Button
@@ -250,7 +286,7 @@ export default function BuyerConfirmation() {
                 Deal Disputed
               </h3>
               <p className="text-red-800 text-sm">
-                This deal is currently disputed. The PIN has been regenerated.
+                Payment and PIN access are paused during the dispute.
                 If you've already paid, please submit your UTR reference below.
               </p>
             </div>
@@ -264,8 +300,7 @@ export default function BuyerConfirmation() {
                 Needs Attention
               </h3>
               <p className="text-orange-800 text-sm">
-                This deal has been idle for a while but cannot be
-                auto-cancelled. Please complete or dispute the deal.
+                Payment and PIN access are paused. Contact the seller or raise a dispute.
               </p>
             </div>
           </div>
@@ -399,7 +434,58 @@ export default function BuyerConfirmation() {
               Back to Dashboard
             </Button>
           </div>
-        ) : !isDelivered && !isConfirmed && deal.status !== "CONFIRMED" ? (
+        ) : isDealFrozen(deal.status) || raiseDisputeMutation.isPending ? (
+          <div className="space-y-6">
+            <p>Once the seller marks the item delivered again, confirm receipt to resume payment.</p>
+            {/* Dispute UTR Submission */}
+            {isDisputed && !deal.utr && (
+              <div className="bg-red-50 border border-red-200 rounded-xl p-4 sm:p-6 mt-4">
+                <h3 className="font-semibold text-red-900 mb-2">
+                  Submit Payment Evidence
+                </h3>
+                <p className="text-sm text-red-800 mb-4">
+                  Since this deal is disputed, if you have already
+                  transferred money, please provide the 12-digit UTR from
+                  your bank app.
+                </p>
+                <div className="flex gap-2">
+                  <Input
+                    aria-label="12-digit UPI reference number"
+                    placeholder="12-digit UTR"
+                    value={utr}
+                    onChange={e =>
+                      setUtr(e.target.value.replace(/\D/g, ""))
+                    }
+                    maxLength={12}
+                    inputMode="numeric"
+                    className="bg-card"
+                  />
+                  <Button
+                    variant="destructive"
+                    onClick={() =>
+                      submitUtrMutation.mutate({ dealId: dealIdNum, utr })
+                    }
+                    disabled={
+                      utr.length !== 12 || submitUtrMutation.isPending
+                    }
+                  >
+                    Submit UTR
+                  </Button>
+                </div>
+              </div>
+            )}
+            {deal.utr && (
+              <div className="bg-card border border-border rounded-xl p-4 sm:p-6 flex flex-wrap gap-2 justify-between items-center mt-4">
+                <span className="font-semibold text-foreground">
+                  Submitted UTR:
+                </span>
+                <span className="text-muted-foreground font-mono">
+                  {deal.utr}
+                </span>
+              </div>
+            )}
+          </div>
+        ) : !isDelivered && !isConfirmed ? (
           /* === STATE: Waiting for seller to mark as DELIVERED === */
           <div className="bg-yellow-50 border border-yellow-200 rounded-xl p-4 sm:p-7">
             <h3 className="text-lg font-bold text-yellow-900 mb-4 flex items-center gap-2">
@@ -411,27 +497,20 @@ export default function BuyerConfirmation() {
               do, you'll be able to confirm delivery and proceed with payment.
             </p>
           </div>
-        ) : isConfirmed ||
-          deal.status === "CONFIRMED" ||
-          isDisputed ||
-          needsAttention ? (
+        ) : isConfirmed ? (
           /* === STATE: Confirmed delivery/Payment ready, show QR + Reveal PIN === */
           <div className="space-y-8">
-            {/* Confirmed Banner — only show if the buyer has explicitly tapped the confirm button (buyerConfirmed === 1) */}
-            {isConfirmed && !isDisputed && !needsAttention && (
-              <div className="bg-green-50 border border-green-200 rounded-xl p-4 sm:p-7">
-                <div className="flex items-center gap-3 mb-4">
-                  <CheckCircle2 className="w-8 h-8 text-green-600" />
-                  <h3 className="text-lg font-bold text-green-900">
-                    Delivery Confirmed!
-                  </h3>
-                </div>
-                <p className="text-green-800">
-                  You've confirmed delivery. The seller's UPI QR code is now
-                  ready for payment.
-                </p>
+            <div className="bg-green-50 border border-green-200 rounded-xl p-4 sm:p-7">
+              <div className="flex items-center gap-3 mb-4">
+                <CheckCircle2 className="w-8 h-8 text-green-600" />
+                <h3 className="text-lg font-bold text-green-900">
+                  Delivery Confirmed!
+                </h3>
               </div>
-            )}
+              <p className="text-green-800">
+                You've confirmed delivery. Check the payment details below.
+              </p>
+            </div>
 
             {/* UPI QR Code */}
             <div className="bg-card border border-border rounded-xl p-4 sm:p-7">
@@ -439,65 +518,56 @@ export default function BuyerConfirmation() {
                 Payment instructions
               </h3>
               <div className="space-y-6">
-                <div>
-                  <p className="text-sm text-muted-foreground mb-3">
-                    UPI Payment Details:
+                {!deal.upiQrCode ? (
+                  <p className="text-sm text-muted-foreground">
+                    The seller has no UPI QR code configured. Contact the seller
+                    to confirm payment details before sharing your PIN.
                   </p>
-                  <div className="bg-muted p-4 rounded-lg">
-                    <p className="text-sm text-foreground">
-                      <strong>Amount:</strong> ₹{deal.amount}
-                    </p>
-                    <p className="text-sm text-foreground mt-2">
-                      <strong>UPI Link:</strong>
-                    </p>
-                    <p className="text-xs text-primary font-mono mt-1 break-all">
-                      {qrData?.qrCode ||
-                        (qrError
-                          ? "Payment link unavailable"
-                          : "Generating UPI link...")}
-                    </p>
-                  </div>
-                </div>
-
-                {/* QR Code Display */}
-                <div className="flex flex-col items-center">
-                  <p className="text-sm text-muted-foreground mb-4 font-semibold">
-                    Scan this QR code to pay:
-                  </p>
-                  {qrData?.qrCode ? (
-                    <div className="flex flex-col items-center w-full">
-                      <div className="bg-white p-4 rounded-xl border-2 border-border shadow-md inline-block w-full max-w-[320px] mb-6">
-                        <QRCode
-                          title="Scan to pay the seller by UPI"
-                          value={qrData.qrCode}
-                          size={100}
-                          style={{ width: "100%", height: "auto" }}
-                          level="H"
-                          includeMargin={true}
-                        />
-                      </div>
-                      <Button
-                        asChild
-                        className="w-full max-w-[320px] font-bold h-12 text-base rounded-xl"
-                      >
-                        <a href={qrData.qrCode}>Open in UPI App</a>
-                      </Button>
-                    </div>
-                  ) : qrError ? (
-                    <Button variant="outline" onClick={() => refetchQr()}>
-                      Retry QR code
-                    </Button>
-                  ) : (
-                    <div className="w-full max-w-[320px] aspect-square bg-muted rounded-xl border-2 border-border flex items-center justify-center">
-                      <div className="text-center text-muted-foreground flex flex-col items-center gap-3">
-                        <Loader2 className="w-8 h-8 animate-spin mx-auto text-primary/50" />
-                        <p className="font-medium text-sm">
-                          Generating secure QR code...
+                ) : (
+                  <>
+                    <div>
+                      <p className="text-sm text-muted-foreground mb-3">
+                        UPI Payment Details:
+                      </p>
+                      <div className="bg-muted p-4 rounded-lg">
+                        <p className="text-sm text-foreground">
+                          <strong>Amount:</strong> ₹{deal.amount}
+                        </p>
+                        <p className="text-sm text-foreground mt-2">
+                          <strong>UPI Link:</strong>
+                        </p>
+                        <p className="text-xs text-primary font-mono mt-1 break-all">
+                          {deal.upiQrCode}
                         </p>
                       </div>
                     </div>
-                  )}
-                </div>
+
+                    {/* QR Code Display */}
+                    <div className="flex flex-col items-center">
+                      <p className="text-sm text-muted-foreground mb-4 font-semibold">
+                        Scan this QR code to pay:
+                      </p>
+                      <div className="flex flex-col items-center w-full">
+                        <div className="bg-white p-4 rounded-xl border-2 border-border shadow-md inline-block w-full max-w-[320px] mb-6">
+                          <QRCode
+                            title="Scan to pay the seller by UPI"
+                            value={deal.upiQrCode}
+                            size={100}
+                            style={{ width: "100%", height: "auto" }}
+                            level="H"
+                            includeMargin={true}
+                          />
+                        </div>
+                        <Button
+                          asChild
+                          className="w-full max-w-[320px] font-bold h-12 text-base rounded-xl"
+                        >
+                          <a href={deal.upiQrCode}>Open in UPI App</a>
+                        </Button>
+                      </div>
+                    </div>
+                  </>
+                )}
 
                 {/* PIN Reveal Action */}
                 <div className="bg-muted border border-border rounded-xl p-4 sm:p-6 text-center">
@@ -509,87 +579,8 @@ export default function BuyerConfirmation() {
                     <strong>only after you have the item and have paid.</strong>
                   </p>
 
-                  {!pinVisible ? (
-                    <Button
-                      size="lg"
-                      onClick={() => setPinVisible(true)}
-                      className="w-full md:w-auto font-semibold"
-                    >
-                      <Eye className="w-4 h-4 mr-2" />
-                      Reveal my PIN
-                    </Button>
-                  ) : (
-                    <div className="space-y-4">
-                      <div className="flex justify-center items-center gap-2 sm:gap-3 py-4">
-                        {(pinData?.pin || "------")
-                          .split("")
-                          .map((digit, i) => (
-                            <div
-                              key={i}
-                              className="w-11 h-14 sm:w-14 sm:h-16 rounded-xl bg-card border-2 border-primary/50 text-primary font-bold text-2xl sm:text-3xl flex items-center justify-center shadow-lg font-tabular"
-                            >
-                              {digit}
-                            </div>
-                          ))}
-                      </div>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => setPinVisible(false)}
-                      >
-                        Hide PIN
-                      </Button>
-                    </div>
-                  )}
+                  <PinReveal key={`${deal.id}-${deal.disputeCount}`} dealId={deal.id} />
                 </div>
-
-                {/* Dispute UTR Submission */}
-                {isDisputed && !deal.utr && (
-                  <div className="bg-red-50 border border-red-200 rounded-xl p-4 sm:p-6 mt-4">
-                    <h3 className="font-semibold text-red-900 mb-2">
-                      Submit Payment Evidence
-                    </h3>
-                    <p className="text-sm text-red-800 mb-4">
-                      Since this deal is disputed, if you have already
-                      transferred money, please provide the 12-digit UTR from
-                      your bank app.
-                    </p>
-                    <div className="flex gap-2">
-                      <Input
-                        aria-label="12-digit UPI reference number"
-                        placeholder="12-digit UTR"
-                        value={utr}
-                        onChange={e =>
-                          setUtr(e.target.value.replace(/\D/g, ""))
-                        }
-                        maxLength={12}
-                        inputMode="numeric"
-                        className="bg-card"
-                      />
-                      <Button
-                        variant="destructive"
-                        onClick={() =>
-                          submitUtrMutation.mutate({ dealId: dealIdNum, utr })
-                        }
-                        disabled={
-                          utr.length !== 12 || submitUtrMutation.isPending
-                        }
-                      >
-                        Submit UTR
-                      </Button>
-                    </div>
-                  </div>
-                )}
-                {deal.utr && (
-                  <div className="bg-card border border-border rounded-xl p-4 sm:p-6 flex flex-wrap gap-2 justify-between items-center mt-4">
-                    <span className="font-semibold text-foreground">
-                      Submitted UTR:
-                    </span>
-                    <span className="text-muted-foreground font-mono">
-                      {deal.utr}
-                    </span>
-                  </div>
-                )}
               </div>
             </div>
           </div>

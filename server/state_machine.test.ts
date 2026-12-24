@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isValidDealTransition } from "./db";
+import { isValidDealTransition } from "../shared/dealLifecycle";
 
 describe("Deal State Machine & Transition Audit Tests", () => {
   describe("isValidDealTransition", () => {
@@ -17,9 +17,12 @@ describe("Deal State Machine & Transition Audit Tests", () => {
       expect(isValidDealTransition("DELIVERED", "DISPUTED")).toBe(true);
     });
 
-    it("allows admin recovery transitions from NEEDS_ATTENTION or DISPUTED", () => {
+    it("requires a new handoff to resume payment after a freeze", () => {
       expect(isValidDealTransition("NEEDS_ATTENTION", "OPEN")).toBe(true);
       expect(isValidDealTransition("DISPUTED", "DELIVERED")).toBe(true);
+      expect(isValidDealTransition("NEEDS_ATTENTION", "PAID")).toBe(false);
+      expect(isValidDealTransition("DISPUTED", "PAID")).toBe(false);
+      expect(isValidDealTransition("DISPUTED", "CONFIRMED")).toBe(false);
     });
 
     it("rejects illegal state jumps (e.g., DELIVERED -> OPEN or PAID -> OPEN)", () => {

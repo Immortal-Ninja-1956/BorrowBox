@@ -10,7 +10,6 @@ vi.mock("./db", async () => {
   return {
     ...actual,
     getDealRawById: vi.fn(),
-    setDealPinViewed: vi.fn(),
     incrementPinAttempts: vi.fn(),
     lockDealPin: vi.fn(),
     completeDealAtomically: vi.fn(),
@@ -20,7 +19,6 @@ vi.mock("./db", async () => {
     updateDealPinData: vi.fn(),
     checkGlobalPinLimit: vi.fn(),
     recordGlobalPinFailure: vi.fn(),
-    resetGlobalPinFailures: vi.fn(),
   };
 });
 
@@ -46,7 +44,8 @@ describe("PIN-Based Deal Completion", () => {
     buyerId: 1,
     sellerId: 2,
     amount: "500",
-    status: "DELIVERED",
+    status: "CONFIRMED",
+    buyerConfirmed: 1,
     pinHash: "mock-hash",
     pinEncrypted: "mock-encrypted",
     pinAttempts: 0,
@@ -54,29 +53,6 @@ describe("PIN-Based Deal Completion", () => {
     pinViewedAt: null,
     utr: null,
   };
-
-  describe("getMyDealPin", () => {
-    it("should allow buyer to get pin and set pinViewedAt", async () => {
-      vi.mocked(db.getDealRawById).mockResolvedValue(mockDeal as any);
-      vi.mocked(pinUtils.decryptPin).mockReturnValue("123456");
-
-      const caller = appRouter.createCaller({ req: {} as any, res: {} as any, user: { id: 1 } as any });
-      const res = await caller.deals.getMyDealPin({ dealId: 100 });
-
-      expect(res.pin).toBe("123456");
-      expect(res.viewedBefore).toBe(false);
-      expect(db.setDealPinViewed).toHaveBeenCalledWith(100);
-    });
-
-    it("should block non-buyer", async () => {
-      vi.mocked(db.getDealRawById).mockResolvedValue(mockDeal as any);
-      const caller = appRouter.createCaller({ req: {} as any, res: {} as any, user: { id: 2 } as any });
-
-      await expect(caller.deals.getMyDealPin({ dealId: 100 })).rejects.toThrowError(
-        /Only the buyer can view/
-      );
-    });
-  });
 
   describe("confirmWithPin", () => {
     it("should complete deal atomically on correct pin", async () => {
@@ -87,7 +63,7 @@ describe("PIN-Based Deal Completion", () => {
       const res = await caller.deals.confirmWithPin({ dealId: 100, pin: "123456" });
 
       expect(res.success).toBe(true);
-      expect(db.completeDealAtomically).toHaveBeenCalledWith(100, 2, "mock-hash");
+      expect(db.completeDealAtomically).toHaveBeenCalledWith(100, 2, "CONFIRMED", "mock-hash");
     });
 
     it("should increment attempts on wrong pin and lock at 3", async () => {
@@ -159,7 +135,7 @@ describe("PIN-Based Deal Completion", () => {
       const caller = appRouter.createCaller({ req: {} as any, res: {} as any, user: { id: 1 } as any });
       await caller.deals.raiseDispute({ dealId: 100 });
 
-      expect(db.setDealDisputed).toHaveBeenCalledWith(100, 1);
+      expect(db.setDealDisputed).toHaveBeenCalledWith(100, 1, "CONFIRMED");
       expect(db.updateDealPinData).toHaveBeenCalledWith(100, {
         pinHash: "newhash",
         pinEncrypted: "newenc",

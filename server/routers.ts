@@ -47,7 +47,7 @@ import {
   revokeToken,
   getDealRawById,
   updateDealPinData,
-  setDealPinViewed,
+  revealDealPin,
   incrementPinAttempts,
   lockDealPin,
   setDealUtr,
@@ -68,12 +68,12 @@ import {
   getSuggestedPrice,
   checkGlobalPinLimit,
   recordGlobalPinFailure,
-  resetGlobalPinFailures,
   getCompletedDealsCountBySellerId,
   cancelDealAtomically,
   getItemReportByUserAndItem,
 } from "./db";
-import { generatePin, decryptPin, verifyPin, generateDealTag } from "./pin";
+import { generatePin, verifyPin, generateDealTag } from "./pin";
+import { canCompleteDeal } from "../shared/dealLifecycle";
 import { checkImageSafety } from "./vision";
 import { checkTextModeration } from "./moderation";
 import { isValidCurrencyFormat } from "../shared/currency";
@@ -829,13 +829,13 @@ export const appRouter = router({
         if (ctx.user.id !== deal.buyerId) {
           throw new TRPCError({ code: "FORBIDDEN" });
         }
-        if (!deal.buyerConfirmed)
+        if (!canCompleteDeal(deal))
           throw new TRPCError({
             code: "BAD_REQUEST",
             message: "Must confirm delivery before marking as paid",
           });
         // Mark deal as PAID and item as SOLD atomically
-        await completeDealAtomically(input.dealId, ctx.user.id);
+        await completeDealAtomically(input.dealId, ctx.user.id, deal.status);
         return { success: true };
       }),
 
@@ -891,35 +891,7 @@ export const appRouter = router({
 
     getMyDealPin: protectedProcedure
       .input(z.object({ dealId: z.number() }))
-      .query(async ({ ctx, input }) => {
-        const deal = await getDealRawById(input.dealId);
-        if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
-        if (ctx.user.id !== deal.buyerId) {
-          throw new TRPCError({
-            code: "FORBIDDEN",
-            message: "Only the buyer can view the deal PIN",
-          });
-        }
-        if (["CANCELLED", "PAID"].includes(deal.status)) {
-          throw new TRPCError({
-            code: "BAD_REQUEST",
-            message: "PIN is not available for completed or cancelled deals",
-          });
-        }
-        if (!deal.pinEncrypted) {
-          throw new TRPCError({
-            code: "INTERNAL_SERVER_ERROR",
-            message: "PIN data is missing for this deal",
-          });
-        }
-        const pin = decryptPin(deal.pinEncrypted);
-        const viewedBefore = !!deal.pinViewedAt;
-        if (!deal.pinViewedAt) {
-          await setDealPinViewed(input.dealId);
-        }
-        return { pin, viewedBefore };
-      }),
+      .query(({ ctx, input }) => revealDealPin(input.dealId, ctx.user.id)),
 
     confirmWithPin: protectedProcedure
       .input(
@@ -938,10 +910,10 @@ export const appRouter = router({
             message: "Only the seller can confirm with PIN",
           });
         }
-        if (deal.status === "PAID" || deal.status === "CANCELLED") {
+        if (!canCompleteDeal(deal)) {
           throw new TRPCError({
             code: "BAD_REQUEST",
-            message: "This deal is already completed or cancelled",
+            message: "PIN entry requires a confirmed delivery on an active deal.",
           });
         }
         if (deal.pinLockedAt) {
@@ -986,9 +958,7 @@ export const appRouter = router({
           });
         }
 
-        // Success — clear global failures and atomically complete the deal
-        await resetGlobalPinFailures(ctx.user.id);
-        await completeDealAtomically(input.dealId, ctx.user.id, deal.pinHash);
+        await completeDealAtomically(input.dealId, ctx.user.id, deal.status, deal.pinHash);
         return { success: true };
       }),
 
@@ -1051,7 +1021,7 @@ export const appRouter = router({
           });
         }
         // Set status to DISPUTED
-        await setDealDisputed(input.dealId, ctx.user.id);
+        await setDealDisputed(input.dealId, ctx.user.id, deal.status);
         // Regenerate PIN (invalidates old one, resets attempts)
         const newPin = await generatePin();
         await updateDealPinData(input.dealId, {

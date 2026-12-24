@@ -10,11 +10,12 @@ import type {
   InsertAdminAction,
   InsertItemRejection,
   InsertImageVisionCache,
-  InsertDealEvent,
 } from "../drizzle/schema";
 import crypto from "crypto";
 import { TRPCError } from "@trpc/server";
 import { parseCurrencyAmount } from "../shared/currency";
+import { canCompleteDeal, canParticipantCancel, isDealFrozen, isValidDealTransition } from "../shared/dealLifecycle";
+import { decryptPin } from "./pin";
 
 
 let _client: ReturnType<typeof postgres> | null = null;
@@ -441,6 +442,7 @@ export async function updateDealPinData(
   return await db
     .update(deals)
     .set({
+      pinViewedAt: null,
       pinHash: data.pinHash,
       pinEncrypted: data.pinEncrypted,
       pinAttempts: data.pinAttempts ?? 0,
@@ -449,13 +451,23 @@ export async function updateDealPinData(
     .where(eq(deals.id, dealId));
 }
 
-export async function setDealPinViewed(dealId: number) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  return await db
-    .update(deals)
-    .set({ pinViewedAt: new Date() })
-    .where(eq(deals.id, dealId));
+export async function revealDealPin(dealId: number, buyerId: number) {
+  return withLockedDeal(dealId, async (tx, deal, item) => {
+    if (buyerId !== deal.buyerId) {
+      throw new TRPCError({ code: "FORBIDDEN", message: "Only the buyer can view the deal PIN" });
+    }
+    if (!canCompleteDeal(deal) || item.status !== "DELIVERED" || item.deletedAt) {
+      conflict("PIN unavailable until delivery is confirmed for an active sale.");
+    }
+    if (!deal.pinEncrypted || !deal.pinHash) {
+      throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "PIN data is missing for this deal" });
+    }
+    const pin = decryptPin(deal.pinEncrypted);
+    if (!deal.pinViewedAt) {
+      await tx.update(deals).set({ pinViewedAt: new Date() }).where(eq(deals.id, deal.id));
+    }
+    return { pin, viewedBefore: !!deal.pinViewedAt };
+  });
 }
 
 export async function incrementPinAttempts(dealId: number) {
@@ -501,22 +513,6 @@ type Item = typeof items.$inferSelect;
 type Status = Deal["status"];
 type Database = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
-
-export const LEGAL_DEAL_TRANSITIONS: Record<Status, readonly Status[]> = {
-  OPEN: ["Contacted", "Shipped", "DELIVERED", "CANCELLED", "NEEDS_ATTENTION", "DISPUTED"],
-  Contacted: ["Shipped", "DELIVERED", "CANCELLED", "NEEDS_ATTENTION", "DISPUTED"],
-  Shipped: ["DELIVERED", "CANCELLED", "NEEDS_ATTENTION", "DISPUTED"],
-  DELIVERED: ["CONFIRMED", "CANCELLED", "NEEDS_ATTENTION", "DISPUTED"],
-  CONFIRMED: ["PAID", "CANCELLED", "NEEDS_ATTENTION", "DISPUTED"],
-  NEEDS_ATTENTION: ["PAID", "OPEN", "Shipped", "DELIVERED", "CANCELLED", "DISPUTED"],
-  DISPUTED: ["PAID", "OPEN", "Shipped", "DELIVERED", "CANCELLED"],
-  PAID: [],
-  CANCELLED: [],
-};
-
-export function isValidDealTransition(from: Status, to: Status): boolean {
-  return LEGAL_DEAL_TRANSITIONS[from]?.includes(to) ?? false;
-}
 
 function conflict(message: string): never {
   throw new TRPCError({ code: "CONFLICT", message });
@@ -572,9 +568,10 @@ async function cancelAndReconcile(
   if (!remaining) await tx.update(items).set({ status: "OPEN" }).where(eq(items.id, item.id));
 }
 
-export async function setDealDisputed(dealId: number, actorId: number) {
+export async function setDealDisputed(dealId: number, actorId: number, expected: Status) {
   await withLockedDeal(dealId, async (tx, deal) => {
     if (actorId !== deal.buyerId && actorId !== deal.sellerId) throw new TRPCError({ code: "FORBIDDEN" });
+    if (deal.status !== expected) conflict("Deal changed. Refresh before raising a dispute.");
     if (deal.disputeCount >= 3) {
       conflict("Dispute limit reached for this deal (maximum 3 disputes allowed). Please contact support for manual resolution.");
     }
@@ -597,7 +594,7 @@ export async function getDealRawById(dealId: number) {
 }
 
 export async function completeDealAtomically(
-  dealId: number, actorId: number, verifiedHash?: string,
+  dealId: number, actorId: number, expected: Status, verifiedHash?: string,
 ) {
   await withLockedDeal(dealId, async (tx, deal, item) => {
     if (verifiedHash !== undefined) {
@@ -606,6 +603,7 @@ export async function completeDealAtomically(
     } else if (deal.buyerId !== actorId) {
       throw new TRPCError({ code: "FORBIDDEN" });
     }
+    if (deal.status !== expected || !canCompleteDeal(deal)) conflict("Deal is not ready for payment.");
     if (item.status !== "DELIVERED" || item.deletedAt) conflict("Listing is not awaiting payment.");
     const others = await tx.select().from(deals).where(and(
       eq(deals.itemId, item.id), ne(deals.id, deal.id), ne(deals.status, "CANCELLED"),
@@ -619,7 +617,17 @@ export async function completeDealAtomically(
     }
     await transition(tx, deal, "PAID", actorId, "Deal payment completed");
     await tx.update(items).set({ status: "SOLD" }).where(eq(items.id, item.id));
+    if (verifiedHash !== undefined) {
+      await tx.delete(user_pin_failures).where(eq(user_pin_failures.userId, actorId));
+    }
   });
+}
+
+// A legacy receipt may still have a saved UPI link during a freeze.
+function participantDeal<T extends Deal>(deal: T) {
+  return isDealFrozen(deal.status)
+    ? { ...deal, upiQrCode: null, pinHash: null, pinEncrypted: null }
+    : deal;
 }
 
 export async function getDealById(dealId: number) {
@@ -634,13 +642,14 @@ export async function getDealById(dealId: number) {
     .innerJoin(items, eq(deals.itemId, items.id))
     .where(eq(deals.id, dealId))
     .limit(1);
-  return result.length > 0 ? { ...result[0].deal, item: result[0].item } : null;
+  return result.length > 0 ? participantDeal({ ...result[0].deal, item: result[0].item }) : null;
 }
 
 export async function getDealsByItemId(itemId: number) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-  return await db.select().from(deals).where(eq(deals.itemId, itemId));
+  const rows = await db.select().from(deals).where(eq(deals.itemId, itemId));
+  return rows.map(participantDeal);
 }
 
 export async function getDealsBySellerId(sellerId: number) {
@@ -654,10 +663,7 @@ export async function getDealsBySellerId(sellerId: number) {
     .from(deals)
     .innerJoin(items, eq(deals.itemId, items.id))
     .where(eq(deals.sellerId, sellerId));
-  return results.map(r => ({
-    ...r.deal,
-    item: r.item,
-  }));
+  return results.map(r => participantDeal({ ...r.deal, item: r.item }));
 }
 
 export async function getCompletedDealsCountBySellerId(sellerId: number): Promise<number> {
@@ -686,10 +692,7 @@ export async function getDealsByBuyerId(buyerId: number) {
     .from(deals)
     .innerJoin(items, eq(deals.itemId, items.id))
     .where(eq(deals.buyerId, buyerId));
-  return results.map(r => ({
-    ...r.deal,
-    item: r.item,
-  }));
+  return results.map(r => participantDeal({ ...r.deal, item: r.item }));
 }
 
 export async function confirmDeliveryAtomically(
@@ -738,7 +741,7 @@ export async function cancelDealAtomically(
   await withLockedDeal(dealId, async (tx, deal, item) => {
     if (actorId !== deal.buyerId && actorId !== deal.sellerId) throw new TRPCError({ code: "FORBIDDEN" });
     if (deal.status !== expected) conflict("Deal changed. Refresh before cancelling.");
-    if (["PAID", "CANCELLED", "NEEDS_ATTENTION", "DISPUTED"].includes(deal.status)) {
+    if (!canParticipantCancel(deal.status)) {
       throw new Error("CANNOT_CANCEL_TERMINAL");
     }
     await cancelAndReconcile(tx, deal, item, actorId, "Deal cancelled by user");
@@ -1483,16 +1486,6 @@ export async function recordGlobalPinFailure(userId: number, dealId: number): Pr
 
   return { count: newCount, hitLimit };
 }
-
-export async function resetGlobalPinFailures(userId: number) {
-  const db = await getDb();
-  if (!db) return;
-
-  await db
-    .delete(user_pin_failures)
-    .where(eq(user_pin_failures.userId, userId));
-}
-
 
 
 
