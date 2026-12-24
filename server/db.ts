@@ -124,8 +124,7 @@ export async function updateUserProfile(
   data: {
     upiId?: string;
     upiName?: string;
-    whatsapp?: string;
-    whatsappVerified?: number;
+    whatsapp?: string | null;
   }
 ) {
   const db = await getDb();
@@ -134,33 +133,7 @@ export async function updateUserProfile(
   if (data.upiId !== undefined) updateData.upiId = data.upiId;
   if (data.upiName !== undefined) updateData.upiName = data.upiName;
   if (data.whatsapp !== undefined) updateData.whatsapp = data.whatsapp;
-  if (data.whatsappVerified !== undefined)
-    updateData.whatsappVerified = data.whatsappVerified;
   return await db.update(users).set(updateData).where(and(eq(users.id, userId), isNull(users.deletedAt)));
-}
-
-export async function updateUserWhatsAppOtp(
-  userId: number,
-  otp: string,
-  expiresAt: Date
-) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  // Store a SHA-256 hash — the raw OTP never touches the database
-  const otpHash = crypto.createHash("sha256").update(otp).digest("hex");
-  return await db
-    .update(users)
-    .set({ whatsappOtp: otpHash, whatsappOtpExpiresAt: expiresAt })
-    .where(and(eq(users.id, userId), isNull(users.deletedAt)));
-}
-
-export async function verifyUserWhatsApp(userId: number) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  return await db
-    .update(users)
-    .set({ whatsappVerified: 1, whatsappOtp: null, whatsappOtpExpiresAt: null })
-    .where(and(eq(users.id, userId), isNull(users.deletedAt)));
 }
 
 export async function updateUserEmailOtp(

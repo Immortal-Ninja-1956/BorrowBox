@@ -25,16 +25,6 @@ import { Textarea } from "@/components/ui/textarea";
 import { DealChat } from "@/components/DealChat";
 import { useState } from "react";
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import {
   Select,
   SelectContent,
   SelectItem,
@@ -69,7 +59,6 @@ export default function ItemDetail() {
       : "/marketplace";
 
   const [copied, setCopied] = useState(false);
-  const [showWhatsAppConfirm, setShowWhatsAppConfirm] = useState(false);
 
   const {
     data: item,
@@ -98,7 +87,7 @@ export default function ItemDetail() {
     },
     { enabled: valid && isAuthenticated && !!item }
   );
-  const { data: authenticatedSellerProfile, refetch: refreshContact } =
+  const { data: authenticatedSellerProfile } =
     trpc.user.getProfileById.useQuery(
       { userId: item?.sellerId ?? 0, itemId },
       { enabled: !!item?.sellerId && isAuthenticated, staleTime: 0, gcTime: 0 }
@@ -194,14 +183,6 @@ export default function ItemDetail() {
     currency: "INR",
     minimumFractionDigits: 0,
   });
-  const whatsapp = authenticatedSellerProfile?.whatsapp?.replace(/\D/g, "");
-  const message =
-    "Hi, is your " +
-    price +
-    " listing for “" +
-    item.title +
-    "” on BorrowBox still available? " +
-    window.location.href;
   const reviews = sellerProfile?.trustScore?.totalReviews || 0;
 
   return (
@@ -366,23 +347,6 @@ export default function ItemDetail() {
                     </DialogContent>
                   </Dialog>
                 )}
-                {existingDeal && existingDeal.status !== "PAID" && whatsapp && (
-                  <Button
-                    className="flex-1"
-                    variant="outline"
-                    onClick={async () => {
-                      const current = await refreshContact();
-                      if (current.isSuccess && current.data?.whatsapp) {
-                        setShowWhatsAppConfirm(true);
-                      } else {
-                        toast.error("WhatsApp contact is unavailable. Use in-app chat.");
-                      }
-                    }}
-                  >
-                    <MessageCircle />
-                    WhatsApp
-                  </Button>
-                )}
               </div>
             </div>
           )}
@@ -413,37 +377,6 @@ export default function ItemDetail() {
           )}
         </section>
       </div>
-      <AlertDialog
-        open={showWhatsAppConfirm && !!whatsapp}
-        onOpenChange={setShowWhatsAppConfirm}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Open WhatsApp?</AlertDialogTitle>
-            <AlertDialogDescription>
-              You’ll leave BorrowBox to message the seller. Return here to
-              complete the deal.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() =>
-                window.open(
-                  "https://wa.me/" +
-                    whatsapp +
-                    "?text=" +
-                    encodeURIComponent(message),
-                  "_blank",
-                  "noopener,noreferrer"
-                )
-              }
-            >
-              Continue to WhatsApp
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </div>
   );
 }

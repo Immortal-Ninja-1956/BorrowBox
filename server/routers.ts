@@ -1,5 +1,5 @@
 import * as view from "./responses";
-import { sellerContact } from "./db";
+import { normalizeDestination, whatsappChallenges } from "./whatsapp";
 import { deleteAccount } from "./accounts";
 import { AuthUnavailable, PublicError, logFailure } from "./_core/errors";
 import { systemRouter } from "./_core/systemRouter";
@@ -11,14 +11,11 @@ import {
 } from "./_core/trpc";
 import { z } from "zod";
 
-import crypto from "crypto";
 import {
   getDb,
   getUserById,
   getUsersByIds,
   updateUserProfile,
-  updateUserWhatsAppOtp,
-  verifyUserWhatsApp,
   createItem,
   getItemById,
   getItemsBySellerId,
@@ -122,35 +119,16 @@ export const appRouter = router({
             )
             .optional(),
           upiName: z.string().max(80).optional(),
-          whatsapp: z
-            .string()
-            .optional()
-            .refine(val => {
-              if (!val) return true;
-              return /^\+\d{10,15}$/.test(val.replace(/\s+/g, ""));
-            }, "WhatsApp number must be in international format (e.g., +91XXXXXXXXXX)"),
+          whatsapp: z.string().max(40).optional(),
         })
       )
       .mutation(async ({ ctx, input }) => {
-        const cleanedInput = {
-          ...input,
-          whatsapp: input.whatsapp
-            ? input.whatsapp.replace(/\s+/g, "")
-            : input.whatsapp,
-        };
-
-        // If whatsapp changed, set whatsappVerified to 0
-        const currentUser = await getUserById(ctx.user.id);
-        const dataToUpdate: any = { ...cleanedInput };
-        if (
-          currentUser &&
-          cleanedInput.whatsapp &&
-          currentUser.whatsapp !== cleanedInput.whatsapp
-        ) {
-          dataToUpdate.whatsappVerified = 0;
+        // Compatibility for older profile clients. Never accept a verification flag.
+        const whatsapp = input.whatsapp === undefined ? undefined : normalizeDestination(input.whatsapp);
+        if (input.whatsapp?.trim() && !whatsapp) {
+          throw new PublicError({ code: "BAD_REQUEST", message: "Enter an international number with country code." });
         }
-
-        await updateUserProfile(ctx.user.id, dataToUpdate);
+        await updateUserProfile(ctx.user.id, { ...input, whatsapp });
         return { success: true };
       }),
 
@@ -176,7 +154,7 @@ export const appRouter = router({
         return {
           id: user.id,
           name: user.name,
-          whatsapp: input.itemId ? await sellerContact(user.id, ctx.user.id, input.itemId) : null,
+          whatsapp: null,
           whatsappVerified: user.whatsappVerified,
           trustScore,
         };
@@ -220,70 +198,12 @@ export const appRouter = router({
         };
       }),
 
-    sendWhatsAppOtp: protectedProcedure.mutation(async ({ ctx }) => {
-      const user = await getUserById(ctx.user.id);
-      if (!user || !user.whatsapp) {
-        throw new PublicError({
-          code: "BAD_REQUEST",
-          message: "No WhatsApp number associated with this account",
-        });
-      }
-
-      // Generate 6-digit OTP
-      const otp = crypto.randomInt(100000, 999999).toString();
-      const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
-
-      await updateUserWhatsAppOtp(user.id, otp, expiresAt);
-
-      if (process.env.NODE_ENV !== "production") {
-        console.log("\n========================================================");
-        console.log("[WhatsApp Simulator] Development verification");
-        console.log("--------------------------------------------------------");
-        console.log(`Your CampusCart WhatsApp verification code is: ${otp}`);
-        console.log(`This code will expire in 10 minutes.`);
-        console.log("========================================================\n");
-      } else {
-        console.log("[WhatsApp] Verification requested.");
-      }
-
-      return { success: true };
-    }),
-
+    sendWhatsAppOtp: protectedProcedure.mutation(({ ctx }) => whatsappChallenges.send(ctx.user.id)),
     verifyWhatsAppOtp: protectedProcedure
-      .input(
-        z.object({
-          otp: z.string().length(6, "OTP must be exactly 6 digits"),
-        })
-      )
-      .mutation(async ({ ctx, input }) => {
-        const user = await getUserById(ctx.user.id);
-        if (!user)
-          throw new PublicError({
-            code: "UNAUTHORIZED",
-            message: "Unauthorized",
-          });
-
-        if (
-          !user.whatsappOtp ||
-          !user.whatsappOtpExpiresAt ||
-          user.whatsappOtp !== crypto.createHash("sha256").update(input.otp).digest("hex")
-        ) {
-          throw new PublicError({ code: "BAD_REQUEST", message: "Invalid OTP" });
-        }
-
-        if (user.whatsappOtpExpiresAt.getTime() < Date.now()) {
-          throw new PublicError({
-            code: "BAD_REQUEST",
-            message: "OTP has expired",
-          });
-        }
-
-        await verifyUserWhatsApp(user.id);
-        return { success: true };
-      }),
+      .input(z.object({ otp: z.string().regex(/^\d{6}$/) }))
+      .mutation(({ ctx, input }) => whatsappChallenges.verify(ctx.user.id, input.otp)),
   }),
 
-  // Items management
   items: router({
     create: protectedProcedure
       .input(
@@ -349,16 +269,6 @@ export const appRouter = router({
             code: "BAD_REQUEST",
             message: photo.reason || "That photo didn't pass our check. Please use a clear, real photo of the item you're selling.",
           });
-        }
-
-        if (!ctx.user.whatsappVerified) {
-          const existing = await getItemsBySellerId(ctx.user.id);
-          if (existing.length >= 1) {
-            throw new PublicError({
-              code: "FORBIDDEN",
-              message: "You've already posted 1 listing without verifying your WhatsApp. Verify your number to post more — it only takes a minute!",
-            });
-          }
         }
 
         const itemId = await createItem({

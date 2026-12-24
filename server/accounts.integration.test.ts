@@ -1,5 +1,6 @@
+import { createChallenges } from "./whatsapp";
 import { chargeUpload, clearExpiredLimits, failedAuthLimit, transportLimit } from "./_core/limiter";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import express from "express";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -66,6 +67,202 @@ describe.skipIf(!url)("PostgreSQL authentication and account lifecycle", () => {
     };
     return { sub, session_id, email, token, login };
   }
+
+  describe("campus listing policy and WhatsApp challenges", () => {
+    const number = "+919876543210";
+    const replacement = "+919876543211";
+    const key = randomBytes(32);
+    const provider = () => {
+      const send = vi.fn(async (_phone: string, _code: string, _signal: AbortSignal) => ({ accepted: true }));
+      return { send, service: createChallenges({ key, send }) };
+    };
+    async function student() {
+      const { user, caller } = await session().login();
+      const id = user.id;
+      const set = (whatsapp: string) => caller.user.updateProfile({ whatsapp });
+      await set("+91 98765 43210");
+      const row = async () => (await sql`SELECT * FROM users WHERE id=${id}`)[0];
+      const advance = () => sql`UPDATE users SET "whatsappRetryAt"=now() WHERE id=${id}`;
+      return { id, caller, set, row, advance };
+    }
+    const wrong = (code: string) => code === "000000" ? "000001" : "000000";
+
+    it("allows a second listing without a phone and enforces the hourly campus account limit", async () => {
+      const { caller } = await session().login();
+      const create = () => caller.items.create({ title: "Physics textbook", amount: "150" });
+      for (let i = 0; i < 5; i++) expect(await create()).toMatchObject({ success: true });
+      await expect(create()).rejects.toMatchObject({ code: "TOO_MANY_REQUESTS" });
+      expect(await sql`SELECT id FROM items`).toHaveLength(5);
+    });
+
+    it("denies guests, never simulates delivery or returns contact, and charges disabled requests", async () => {
+      const guest = appRouter.createCaller({ user: null } as Parameters<typeof appRouter.createCaller>[0]);
+      const code = "529183";
+      await expect(guest.user.sendWhatsAppOtp()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+      await expect(guest.user.verifyWhatsAppOtp({ otp: code })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+      const { caller, row } = await student();
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const send = () => caller.user.sendWhatsAppOtp();
+        for (let i = 0; i < 3; i++) await expect(send()).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+        await expect(send()).rejects.toMatchObject({ code: "TOO_MANY_REQUESTS" });
+        const verify = () => caller.user.verifyWhatsAppOtp({ otp: code });
+        for (let i = 0; i < 10; i++) await expect(verify()).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+        await expect(verify()).rejects.toMatchObject({ code: "TOO_MANY_REQUESTS" });
+        expect(await row()).toMatchObject({ whatsappOtp: null, whatsappVerified: 0, whatsappChallenge: null });
+        const exposed = JSON.stringify([await caller.user.getProfile(), log.mock.calls, error.mock.calls]);
+        expect(exposed).not.toContain(number);
+        expect(exposed).not.toContain(code);
+      } finally { log.mockRestore(); error.mockRestore(); }
+    });
+
+    it("accepts one concurrent verification, persists only a keyed digest and denies replay", async () => {
+      const { id, row, set } = await student();
+      const { send, service } = provider();
+      const result = await service.send(id);
+      expect(result).toEqual({ accepted: true });
+      const [destination, code] = send.mock.calls[0];
+      expect(destination).toBe(number);
+      expect(code).toMatch(/^\d{6}$/);
+      const stored = await row();
+      expect(stored.whatsappOtp).toMatch(/^[0-9a-f]{64}$/);
+      expect(stored.whatsappOtp).not.toBe(createHash("sha256").update(code).digest("hex"));
+      const parallel = await Promise.allSettled(Array.from({ length: 8 }, () => service.verify(id, code)));
+      expect(parallel.filter(r => r.status === "fulfilled")).toHaveLength(1);
+      await expect(service.verify(id, code)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      expect(await row()).toMatchObject({ whatsappVerified: 1, whatsappOtp: null, whatsappChallenge: null, whatsappOtpExpiresAt: null });
+      await set("+91 98765 43210");
+      expect((await row()).whatsappVerified).toBe(1);
+      await set("");
+      expect(await row()).toMatchObject({ whatsappVerified: 0, whatsapp: null });
+    });
+
+    it("checks expiry against the database clock and rejects a transplanted challenge", async () => {
+      const a = await student();
+      const b = await student();
+      const { send, service } = provider();
+      await service.send(a.id);
+      const code = send.mock.calls[0][1];
+      const row = await a.row();
+      await sql`UPDATE users SET "whatsappChallenge"=${row.whatsappChallenge}, "whatsappOtp"=${row.whatsappOtp},
+        "whatsappOtpExpiresAt"=(now() AT TIME ZONE 'UTC') + interval '1 minute' WHERE id=${b.id}`;
+      await expect(service.verify(b.id, code)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      await sql`UPDATE users SET "whatsappOtpExpiresAt"=now() AT TIME ZONE 'UTC' WHERE id=${a.id}`;
+      await expect(service.verify(a.id, code)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      expect(await a.row()).toMatchObject({ whatsappVerified: 0, whatsappOtp: null });
+    });
+
+    it("persists failures through reconnect, counts concurrent guesses and locks resend across changes", async () => {
+      const a = await student();
+      const { send, service } = provider();
+      await service.send(a.id);
+      const code = send.mock.calls[0][1];
+      const guess = () => service.verify(a.id, wrong(code));
+      await expect(guess()).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      await closeDbConnection();
+      expect((await a.row()).whatsappFailures).toBe(1);
+      const results = await Promise.allSettled(Array.from({ length: 6 }, guess));
+      expect(results.filter(r => r.status === "rejected" && r.reason.code === "TOO_MANY_REQUESTS")).toHaveLength(3);
+      expect(await a.row()).toMatchObject({ whatsappFailures: 5, whatsappOtp: null });
+      await expect(service.verify(a.id, code)).rejects.toMatchObject({ code: "TOO_MANY_REQUESTS" });
+      await a.set(replacement);
+      await expect(service.send(a.id)).rejects.toMatchObject({ code: "TOO_MANY_REQUESTS" });
+      await a.advance();
+      await service.send(a.id);
+      await service.verify(a.id, send.mock.calls[1][1]);
+      expect((await a.row()).whatsappVerified).toBe(1);
+    });
+
+    it("invalidates pending and delivered codes even after a number changes back", async () => {
+      const a = await student();
+      const { service, send } = provider();
+      send.mockImplementationOnce(async (_, code) => {
+        await expect(service.verify(a.id, code)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+        await a.set(replacement);
+        await a.set(number);
+        return { accepted: true };
+      });
+      await expect(service.send(a.id)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      expect((await a.row()).whatsappChallenge).toBeNull();
+      await a.advance();
+      await service.send(a.id);
+      await a.set(replacement);
+      await expect(service.verify(a.id, send.mock.calls[1][1])).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      expect(await a.row()).toMatchObject({ whatsappVerified: 0, whatsappOtp: null, whatsapp: replacement });
+    });
+
+    it("allows one concurrent send and invalidates the prior code on resend", async () => {
+      const a = await student();
+      const { service, send } = provider();
+      const results = await Promise.allSettled([service.send(a.id), service.send(a.id)]);
+      expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+      expect(send).toHaveBeenCalledTimes(1);
+      const previous = (await a.row()).whatsappChallenge;
+      await a.advance();
+      await service.send(a.id);
+      expect((await a.row()).whatsappChallenge).not.toBe(previous);
+      const [oldCode, newCode] = send.mock.calls.map(call => call[1]);
+      if (oldCode !== newCode) await expect(service.verify(a.id, oldCode)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      await service.verify(a.id, newCode);
+    });
+
+    it("does not activate refused or uncertain sends and bounds one destination across accounts", async () => {
+      const a = await student();
+      const { service, send } = provider();
+      send.mockResolvedValueOnce({ accepted: false }).mockImplementationOnce(async (phone, code) => {
+        throw new Error(phone + code);
+      });
+      for (let i = 0; i < 2; i++) {
+        await expect(service.send(a.id)).rejects.toMatchObject({ code: "PRECONDITION_FAILED", message: expect.stringMatching(/^WhatsApp verification is unavailable/) });
+        expect(await a.row()).toMatchObject({ whatsappChallenge: null, whatsappOtp: null });
+        await expect(service.verify(a.id, send.mock.calls[i][1])).rejects.toMatchObject({ code: "BAD_REQUEST" });
+        await expect(service.send(a.id)).rejects.toMatchObject({ code: "TOO_MANY_REQUESTS" });
+        await a.advance();
+      }
+      await service.send(a.id);
+      const b = await student();
+      await expect(service.send(b.id)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(JSON.stringify(await sql`SELECT bucket FROM operation_limits`)).not.toContain(number);
+    });
+
+    it("leaves no usable challenge after a provider timeout, even on late acceptance", async () => {
+      const a = await student();
+      const { service, send } = provider();
+      const controller = new AbortController();
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
+      let accept!: (value: { accepted: boolean }) => void;
+      try {
+        send.mockImplementationOnce(() => new Promise(resolve => {
+          accept = resolve;
+          queueMicrotask(() => controller.abort());
+        }));
+        await expect(service.send(a.id)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+        expect(timeout).toHaveBeenCalledWith(8000);
+        accept({ accepted: true });
+        await expect(service.verify(a.id, send.mock.calls[0][1])).rejects.toMatchObject({ code: "BAD_REQUEST" });
+        expect(await a.row()).toMatchObject({ whatsappChallenge: null, whatsappOtp: null });
+      } finally { timeout.mockRestore(); }
+    });
+
+    it("rejects a late delivery after account deletion or ban", async () => {
+      const a = await student();
+      const b = await student();
+      const { service, send } = provider();
+      send.mockImplementationOnce(async () => {
+        await a.caller.user.deleteAccount({ confirm: "DELETE" });
+        return { accepted: true };
+      }).mockImplementationOnce(async () => {
+        await updateUserBanStatus(b.id, 1);
+        return { accepted: true };
+      });
+      for (const account of [a, b]) {
+        await expect(service.send(account.id)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+        expect(await account.row()).toMatchObject({ whatsappChallenge: null, whatsappVerified: 0 });
+      }
+    });
+  });
 
   it("charges single and mixed batch calls equally across sessions and isolates peers on one IP", async () => {
     const app = express().use(transportLimit, failedAuthLimit);

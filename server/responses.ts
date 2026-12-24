@@ -7,7 +7,7 @@ export const session = z.object({
 });
 export const self = session.extend({
   upiId: z.string().nullable(), upiName: z.string().nullable(),
-  whatsapp: z.string().nullable(), whatsappVerified: z.number(),
+  whatsappVerified: z.number(),
 });
 export const adminUser = session.extend({
   createdAt: z.date(), isBanned: z.number(), whatsappVerified: z.number(),

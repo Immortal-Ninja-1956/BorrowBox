@@ -22,7 +22,7 @@ const steps = [
   ],
   [
     "Agree on a pickup",
-    "Use chat or WhatsApp to settle the details and choose a public place on campus to meet.",
+    "Use chat to settle the details and choose a public place on campus to meet.",
   ],
   [
     "Check the item and pay",

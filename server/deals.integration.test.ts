@@ -6,7 +6,7 @@ import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { appRouter } from "./routers";
-import { closeDbConnection, expireOldDeals } from "./db";
+import { closeDbConnection, expireOldDeals, sellerContact } from "./db";
 import type { TrpcContext } from "./_core/context";
 
 // Opt in explicitly. Never use the application's configured database for fixtures.
@@ -73,7 +73,7 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     await expect(guest.user.getProfile()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
     const keys = (obj: object | null) => Object.keys(obj!).sort();
     expect(keys(await sell.auth.me())).toEqual(["email", "id", "name", "role"]);
-    expect(keys(await sell.user.getProfile())).toEqual(["email","id","name","role","upiId","upiName","whatsapp","whatsappVerified"]);
+    expect(keys(await sell.user.getProfile())).toEqual(["email","id","name","role","upiId","upiName","whatsappVerified"]);
     const profile = await guest.user.getPublicProfileById({ userId: seller.id });
     expect(keys(profile)).toEqual(["activeListings","completedDealsCount","id","isEmailVerified","joinedAt","name","reviews","trustScore","whatsappVerified"]);
     await expect(sell.admin.getAllUsers()).rejects.toMatchObject({ code: "FORBIDDEN" });
@@ -109,33 +109,44 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
   });
 
   it("requires seller engagement and a verified number on this active deal", async () => {
-    const { buy, sell, third, itemId, seller, key, deliver } = await fixture();
+    const { buy, sell, third, itemId, seller, buyer, key, deliver } = await fixture();
     const contact = (caller: typeof buy, id = itemId) => caller.user.getProfileById({ userId: seller.id, itemId: id });
-    await sql`UPDATE users SET whatsapp='fixture', "whatsappVerified"=1 WHERE id=${seller.id}`;
+    await sql`UPDATE users SET whatsapp='fixture' WHERE id=${seller.id}`;
+    await sql`UPDATE users SET "whatsappVerified"=1 WHERE id=${seller.id}`;
+    expect(await sellerContact(seller.id, buyer.id, itemId)).toBeNull();
     expect((await contact(buy))?.whatsapp).toBeNull();
     await deliver();
-    expect((await contact(buy))?.whatsapp).toBe("fixture");
+    expect((await contact(buy))?.whatsapp).toBeNull();
+    expect(await sellerContact(seller.id, buyer.id, itemId)).toBe("fixture");
+    expect(await sellerContact(seller.id, buyer.id, itemId + 1)).toBeNull();
+    expect(await sellerContact(seller.id, seller.id, itemId)).toBeNull();
     expect((await contact(buy, itemId + 1))?.whatsapp).toBeNull();
     expect((await contact(third))?.whatsapp).toBeNull();
     expect((await contact(sell))?.whatsapp).toBeNull();
     expect((await buy.user.getProfileById({userId:seller.id}))?.whatsapp).toBeNull();
     await sql`UPDATE users SET "whatsappVerified"=0 WHERE id=${seller.id}`;
+    expect(await sellerContact(seller.id, buyer.id, itemId)).toBeNull();
     expect((await contact(buy))?.whatsapp).toBeNull();
     await sql`UPDATE users SET "whatsappVerified"=1 WHERE id=${seller.id}`;
     await buy.deals.cancel(key);
+    expect(await sellerContact(seller.id, buyer.id, itemId)).toBeNull();
     expect((await contact(buy))?.whatsapp).toBeNull();
   });
 
   it("never treats a buyer-only dispute as engagement and stops contact after payment", async () => {
-    const { sell, buy, itemId, seller, key, deliver } = await fixture();
+    const { sell, buy, itemId, seller, buyer, key, deliver } = await fixture();
     const contact = () => buy.user.getProfileById({ userId: seller.id, itemId });
-    await sql`UPDATE users SET whatsapp='fixture', "whatsappVerified"=1 WHERE id=${seller.id}`;
+    await sql`UPDATE users SET whatsapp='fixture' WHERE id=${seller.id}`;
+    await sql`UPDATE users SET "whatsappVerified"=1 WHERE id=${seller.id}`;
     await buy.deals.raiseDispute(key);
+    expect(await sellerContact(seller.id, buyer.id, itemId)).toBeNull();
     expect((await contact())?.whatsapp).toBeNull();
     await deliver();
     await buy.deals.confirmDelivery(key);
-    expect((await contact())?.whatsapp).toBe("fixture");
+    expect((await contact())?.whatsapp).toBeNull();
+    expect(await sellerContact(seller.id, buyer.id, itemId)).toBe("fixture");
     await buy.deals.markPaid(key);
+    expect(await sellerContact(seller.id, buyer.id, itemId)).toBeNull();
     expect((await contact())?.whatsapp).toBeNull();
     await expect(sell.admin.getDealEvents()).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
@@ -365,7 +376,10 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
         for (const statement of updates[3].sql) await tx.unsafe(statement);
       });
       for (const statement of updates[4].sql) await old.unsafe(statement);
+      await old`UPDATE users SET "whatsappVerified"=1, "whatsappOtpExpiresAt"=now() WHERE id=1`;
+      for (const statement of updates[5].sql) await old.unsafe(statement);
       const legacy = await old`SELECT * FROM users ORDER BY id`;
+      expect(legacy[0]).toMatchObject({ whatsappVerified: 0, whatsappOtp: null, whatsappOtpExpiresAt: null });
       expect(legacy.map(u => u.providerId)).toEqual([null, null, null]);
       expect(legacy[1]).toMatchObject({ id: 2, role: "admin", email: "Admin@vitstudent.ac.in" });
       expect(legacy[2].deletedAt).toBeInstanceOf(Date);

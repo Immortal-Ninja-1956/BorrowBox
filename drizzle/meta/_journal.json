@@ -43,6 +43,13 @@
       "when": 1798138051000,
       "tag": "0005_operation_limits",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798138201000,
+      "tag": "0006_whatsapp_challenges",
+      "breakpoints": true
     }
   ]
 }

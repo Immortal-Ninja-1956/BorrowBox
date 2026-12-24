@@ -33,7 +33,7 @@ const STEPS: Step[] = [
     description: "Deal created",
     nextStepGuide: {
       buyer:
-        "Contact the seller via in-app chat or WhatsApp to arrange a campus meetup.",
+        "Contact the seller via in-app chat to arrange a campus meetup.",
       seller:
         "Coordinate with buyer to agree on a convenient campus location and time.",
     },
