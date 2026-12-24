@@ -1,16 +1,6 @@
 import { describe, it, expect } from "vitest";
 
-/**
- * Unit tests for the server-side email domain allowlist.
- * These mirror the logic in server/_core/auth.ts :: isAllowedEmail()
- * so that a regression in the domain check is caught by CI.
- */
-
-const ALLOWED_DOMAIN = "@vitstudent.ac.in";
-
-function isAllowedEmail(email: string): boolean {
-  return email.toLowerCase().endsWith(ALLOWED_DOMAIN);
-}
+import { isAllowedEmail } from "./_core/identity";
 
 describe("Server-side email domain restriction", () => {
   it("accepts a valid VIT student email", () => {

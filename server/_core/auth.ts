@@ -1,4 +1,5 @@
 import { PublicError, logFailure } from "./errors";
+import { verifiedIdentity } from "./identity";
 import type { Request } from "express";
 import * as db from "../db";
 import type { User } from "../../drizzle/schema";
@@ -19,22 +20,6 @@ if (!supabaseUrl || !supabaseAnonKey) {
 }
 
 const supabase = createClient(supabaseUrl, supabaseAnonKey);
-
-/**
- * The only email domain permitted on this platform.
- *
- * This constant is enforced server-side on EVERY authenticated request.
- * The client also validates this in Register.tsx, but that check can be
- * bypassed trivially by calling the Supabase public API directly with
- * any email. This server-side guard ensures that even a valid Supabase
- * JWT issued to a non-VIT email will never produce a local user record
- * and will be rejected by every protectedProcedure on this server.
- */
-const ALLOWED_EMAIL_DOMAIN = "@vitstudent.ac.in";
-
-function isAllowedEmail(email: string): boolean {
-  return email.toLowerCase().endsWith(ALLOWED_EMAIL_DOMAIN);
-}
 
 export function hashToken(token: string): string {
   return crypto.createHash("sha256").update(token).digest("hex");
@@ -81,7 +66,7 @@ export async function authenticateRequest(req: Request): Promise<User | null> {
         error,
       } = await supabase.auth.getUser(token);
 
-      if (error || !authUser || !authUser.email) {
+      if (error || !authUser) {
         logFailure("auth.verify", 401);
         throw new PublicError({
           code: "UNAUTHORIZED",
@@ -89,17 +74,7 @@ export async function authenticateRequest(req: Request): Promise<User | null> {
         });
       }
 
-      // 3. Enforce email domain restriction — only @vitstudent.ac.in allowed
-      if (!isAllowedEmail(authUser.email)) {
-        logFailure("auth.verify", 401);
-        throw new PublicError({
-          code: "FORBIDDEN",
-          message: `Only ${ALLOWED_EMAIL_DOMAIN} college emails are allowed on this platform.`,
-        });
-      }
-
-      // 4. Look up local DB user record (case-insensitive)
-      const userEmail = authUser.email.toLowerCase();
+      const { email: userEmail } = verifiedIdentity(authUser);
       let user = await db.getUserByEmail(userEmail);
 
       // 5. Auto-create local record on first sign-in via Supabase.
@@ -110,7 +85,6 @@ export async function authenticateRequest(req: Request): Promise<User | null> {
             authUser.user_metadata?.full_name ||
             userEmail.split("@")[0],
         });
-        // Mark as verified — Supabase already enforced email confirmation
         await db.verifyUserEmail(userId);
         user = await db.getUserById(userId);
       }
