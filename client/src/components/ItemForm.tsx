@@ -143,7 +143,7 @@ export default function ItemForm({
     ) {
       setErrors(prev => ({
         ...prev,
-        photo: "Choose a JPG, PNG, GIF or WebP file up to 5 MB.",
+        photo: "Choose a still JPG, PNG, GIF or WebP photo up to 5 MiB.",
       }));
       return;
     }
@@ -207,7 +207,7 @@ export default function ItemForm({
       } catch {
         setErrors({
           upload:
-            "Couldn’t upload the photo. Try again or go back to change it.",
+            "Couldn’t upload the photo. Choose a still image up to 5 MiB and 20 megapixels.",
         });
         return;
       } finally {
@@ -471,7 +471,7 @@ export default function ItemForm({
                     Choose a photo or drop it here
                   </span>
                   <span className="text-muted-foreground">
-                    JPG, PNG, GIF or WebP up to 5 MB
+                    Still JPG, PNG, GIF or WebP up to 5 MiB
                   </span>
                 </button>
               )}

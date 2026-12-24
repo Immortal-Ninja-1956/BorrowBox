@@ -1,3 +1,4 @@
+import sharp from "sharp";
 import { logFailure } from "./_core/errors";
 import { Router } from "express";
 import multer from "multer";
@@ -14,29 +15,42 @@ if (!fs.existsSync(uploadsDir)) {
   fs.mkdirSync(uploadsDir, { recursive: true });
 }
 
-// Strict MIME-type list
-const ALLOWED_MIME_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
+const MAX_FILE = 5 * 1024 * 1024;
+const MAX_REQUEST = MAX_FILE + 64 * 1024;
+const MAX_PIXELS = 20_000_000;
+let processing = 0;
 
-// Strict file extensions
-const ALLOWED_EXTENSIONS = /\.(jpg|jpeg|png|gif|webp)$/i;
-
-// Use memory storage to upload buffers directly
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024 }, // 5 MB max
-  fileFilter: (_req, file, cb) => {
-    // 1. Verify extension
-    const extMatch = ALLOWED_EXTENSIONS.test(path.extname(file.originalname));
-    // 2. Verify MIME type
-    const mimeMatch = ALLOWED_MIME_TYPES.includes(file.mimetype);
-
-    if (extMatch && mimeMatch) {
-      cb(null, true);
-    } else {
-      cb(new Error("Only standard image files (jpg, png, gif, webp) are allowed. SVGs and other formats are forbidden."));
-    }
-  },
+  limits: { fileSize: MAX_FILE, files: 1, parts: 1, fields: 0, fieldNameSize: 32 },
 });
+
+// Some decoders expose only the default frame of an animated PNG.
+function animatedPng(bytes: Buffer) {
+  for (let i = 8; i + 12 <= bytes.length; i += 12 + bytes.readUInt32BE(i)) {
+    if (bytes.toString("latin1", i + 4, i + 8) === "acTL") return true;
+  }
+  return false;
+}
+
+export async function normalizePhoto(file: Express.Multer.File) {
+  if (!isValidImageMagicBytes(file.buffer) || file.size > MAX_FILE) throw new Error("Invalid image");
+  const image = sharp(file.buffer, { limitInputPixels: MAX_PIXELS, failOn: "warning" });
+  const meta = await image.metadata();
+  const ext = path.extname(file.originalname).slice(1).toLowerCase();
+  if (!["png", "jpeg", "gif", "webp"].includes(meta.format) ||
+      meta.format !== (ext === "jpg" ? "jpeg" : ext) ||
+      file.mimetype !== "image/" + meta.format ||
+      (meta.pages ?? 1) !== 1 || meta.width > 8192 || meta.height > 8192 ||
+      (meta.format === "png" && animatedPng(file.buffer))) {
+    throw new Error("Invalid image");
+  }
+  const bytes = await image.rotate()
+    .resize(2048, 2048, { fit: "inside", withoutEnlargement: true })
+    .webp({ quality: 85 }).timeout({ seconds: 10 }).toBuffer();
+  if (bytes.length > MAX_FILE) throw new Error("Image too large");
+  return bytes;
+}
 
 /**
  * Validates image file content against standard file signatures (magic bytes).
@@ -96,65 +110,62 @@ export function isValidImageMagicBytes(buffer: Buffer): boolean {
 
 export const uploadRouter = Router();
 
-// Endpoint authentication middleware + file handler
 uploadRouter.post(
   "/api/upload",
   uploadLimiter,
-  // Pre-check Content-Length header before processing stream/body (5MB limit)
-  (req, res, next) => {
-    const contentLength = req.headers["content-length"];
-    if (contentLength && parseInt(contentLength, 10) > 5 * 1024 * 1024) {
-      res.status(413).json({ error: "Payload Too Large: Content-Length exceeds 5MB limit." });
+  async (req, res, next) => {
+    const size = Number(req.headers["content-length"]);
+    if (!Number.isSafeInteger(size) || size < 0) {
+      res.status(411).json({ error: "Upload size required." });
       return;
     }
-    next();
-  },
-  async (req, res, next) => {
+    if (size > MAX_REQUEST) {
+      res.status(413).json({ error: "Upload too large." });
+      return;
+    }
     try {
       const user = await authenticateRequest(req);
       if (!user) {
-        res.status(401).json({ error: "Unauthorized: Please log in to upload files." });
+        res.status(401).json({ error: "Sign in to upload." });
         return;
       }
-      next();
-    } catch (err) {
-      logFailure("Upload Auth");
-      res.status(401).json({ error: "Unauthorized: Authentication verification failed." });
+      res.locals.owner = user.id;
+    } catch {
+      res.status(401).json({ error: "Authentication failed.", requestId: logFailure("upload.auth", 401) });
+      return;
     }
+    if (processing >= 4) {
+      res.status(503).json({ error: "Uploads are busy. Try again shortly." });
+      return;
+    }
+    processing++;
+    next();
   },
-  (req, res, next) => upload.single("image")(req, res, error => {
-    if (!error) return next();
-    const status = error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE" ? 413 : 400;
-    res.status(status).json({ error: "Invalid image upload.", requestId: logFailure("upload.parse", status) });
-  }),
-  async (req, res) => {
-    if (!req.file) {
-      res.status(400).json({ error: "No image file provided" });
-      return;
-    }
-
-    // Double check: Verify the magic bytes of the file buffer
-    if (!isValidImageMagicBytes(req.file.buffer)) {
-      res.status(400).json({ error: "File content validation failed: Invalid image signature." });
-      return;
-    }
-
-    const ext = path.extname(req.file.originalname);
-    const filename = `${nanoid(12)}${ext}`;
-
-    try {
-      if (isCloudinaryConfigured()) {
-        const imageUrl = await uploadFile(req.file.buffer, filename);
-        res.json({ imageUrl });
-      } else {
-        // Fallback to local storage on disk
-        const filepath = path.join(uploadsDir, filename);
-        await fs.promises.writeFile(filepath, req.file.buffer);
-        const imageUrl = `/uploads/${filename}`;
-        res.json({ imageUrl });
+  (req, res) => {
+    upload.single("image")(req, res, async error => {
+      try {
+        if (error || !req.file) {
+          const status = error?.code === "LIMIT_FILE_SIZE" ? 413 : 400;
+          res.status(status).json({ error: "Invalid image upload." });
+          return;
+        }
+        const bytes = await normalizePhoto(req.file).catch(() => null);
+        if (!bytes) {
+          res.status(400).json({ error: "Choose a valid still JPG, PNG, GIF or WebP photo." });
+          return;
+        }
+        const filename = nanoid(24) + ".webp";
+        if (isCloudinaryConfigured()) {
+          res.json({ imageUrl: await uploadFile(bytes, filename) });
+        } else {
+          await fs.promises.writeFile(path.join(uploadsDir, filename), bytes, { flag: "wx" });
+          res.json({ imageUrl: "/uploads/" + filename });
+        }
+      } catch {
+        res.status(500).json({ error: "Failed to upload image", requestId: logFailure("upload.storage") });
+      } finally {
+        processing--;
       }
-    } catch (error: any) {
-      res.status(500).json({ error: "Failed to upload image", requestId: logFailure("upload.storage") });
-    }
+    });
   }
 );
