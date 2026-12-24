@@ -60,14 +60,34 @@ Enable the sign-in methods you intend to test in Supabase Auth. Configure redire
 
 ### 3. Prepare PostgreSQL and start the app
 
+For a new, empty local database, verify the target of `DATABASE_URL` and run the committed migrations.
+
 ```sh
-pnpm db:push
+pnpm exec drizzle-kit migrate
 pnpm dev
 ```
 
-The first command runs `drizzle-kit push`, which compares [the schema](drizzle/schema.ts) with the database at `DATABASE_URL` and applies changes directly. Check the target database and review proposed changes before applying them to an existing installation. The marketplace filters use existing columns and require no extra migration.
-
 Open the URL printed by Express, normally [localhost:3000](http://localhost:3000). Express mounts Vite in development and serves the API on the same port. Running Vite alone can display the interface while requests to `/api/trpc` fail.
+
+### Upgrading an existing deals database
+
+Back up the database and rehearse restoration on a separate instance. Check the actual schema and migration history. Before installing the sale index, pause deal writes and check for conflicting history.
+
+```sql
+SELECT "itemId", count(*) AS paid_sales
+FROM deals
+WHERE status = 'PAID'
+GROUP BY "itemId"
+HAVING count(*) > 1;
+```
+
+If any rows appear, stop for manual reconciliation with the participants' payment records. The migration fails on duplicates and never chooses a winner. Allow for write locks during index creation.
+
+- **Tracked migrations.** For a schema matching the recorded `0000` migration, run `pnpm exec drizzle-kit migrate`. [0001](drizzle/0001_align_schema.sql) adds the missing tables, constraints, indexes and columns and widens both OTP fields. [0002](drizzle/0002_one_sale_per_item.sql) limits each listing to one paid deal.
+- **Previous `pnpm db:push` installations.** Direct pushes can leave the migration journal empty. If the schema already matches `0001` exactly, apply only the reviewed `0002` SQL in a transaction. Verify the index and record the applied version in the deployment history. Establish a reviewed migration baseline before switching to the tracked migrator. Replaying `0000` over existing tables will fail.
+- **Other schema differences.** Stop and compare the database with [the schema](drizzle/schema.ts) and snapshots. Review a specific reconciliation plan before applying changes.
+
+Verify the partial unique index `deals_one_paid_per_item` and the application version together before resuming writes. For rollback, pause writes and keep the additive schema and sale index in place. The earlier application lacks the transaction fixes. A schema reversal requires a reviewed restore or forward repair that preserves intervening sales, event history and longer OTP values.
 
 ## Development checks
 
@@ -79,6 +99,8 @@ Open the URL printed by Express, normally [localhost:3000](http://localhost:3000
 | `pnpm build` | Build the browser assets in `dist/public` and the Node entry point in `dist/index.js`. |
 | `pnpm start` | Serve the built application in production mode. Requires `FRONTEND_URL`. |
 | `pnpm format` | Format the repository with Prettier. This rewrites files. |
+
+The [deal integration suite](server/deals.integration.test.ts) runs only when `BORROWBOX_TEST_URL` is set to a disposable local PostgreSQL cluster in the form `postgresql://USER:PASSWORD@127.0.0.1:PORT/postgres`. Use a role that can create databases. The suite creates randomly named databases, runs real migrations and tRPC procedures with synthetic users, then drops its databases. Run `pnpm exec vitest run server/deals.integration.test.ts server/deals.ui.test.ts server/state_machine.test.ts server/deals.pin.test.ts` from the repository root. Check that the integration suite ran. For the full suite, also point `DATABASE_URL` at a separate migrated test database for the logout tests.
 
 For a change to browsing, test a narrow screen, keyboard navigation, both themes, and listings with missing photos. Check an empty result separately from a failed request. For a deal change, test both participants in separate sessions.
 

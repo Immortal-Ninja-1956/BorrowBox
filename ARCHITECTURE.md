@@ -100,7 +100,7 @@ The schema declares a GIN index for full-text search plus indexes for status, ca
 
 ## Deal lifecycle
 
-The following diagram describes the usual interface flow. [The router](server/routers.ts) checks the actor for each operation. [The database layer](server/db.ts) defines the allowed transitions and transaction helpers.
+The following diagram describes the usual interface flow. [The router](server/routers.ts) checks the actor for each operation. [Shared lifecycle rules](shared/dealLifecycle.ts) define allowed transitions for both the interface and server. [The database layer](server/db.ts) locks the listing first, reads the deal again under lock and commits status, event history and inventory together. A PostgreSQL partial unique index allows at most one `PAID` deal per listing.
 
 ```mermaid
 sequenceDiagram
@@ -121,9 +121,10 @@ sequenceDiagram
 
 - **Reservation.** Moving a deal to `Shipped` or `DELIVERED` updates the item and cancels competing open deals. `Shipped` is the stored label for a campus meetup. `Contacted` also exists in the schema.
 - **Confirmation.** `deals.confirmDelivery` requires the buyer and a `DELIVERED` deal. The buyer confirmation page polls with increasing intervals and stops on `PAID` or `CANCELLED`. The UPI QR uses the seller’s payment details, the deal amount, and a transaction note tag.
-- **Completion.** [PIN helpers](server/pin.ts) produce a six-digit PIN, a bcrypt hash for verification, and an encrypted value for buyer retrieval. The seller submits the PIN through `deals.confirmWithPin`. The API also exposes buyer-side `deals.markPaid` after buyer confirmation. Both use `completeDealAtomically`. Neither path queries a bank for settlement.
+- **Completion.** After the buyer confirms receipt, the buyer can explicitly reveal the [deal PIN](server/pin.ts). The first successful reveal records the view. Both seller-side `deals.confirmWithPin` and buyer-side `deals.markPaid` require a confirmed receipt on a delivered listing. Both use `completeDealAtomically`. Neither path queries a bank for settlement.
+- **Suspended payments.** `DISPUTED` and `NEEDS_ATTENTION` pause PIN access and both completion paths. After resolving the issue, the seller marks delivery again and the buyer confirms receipt again. The previous receipt cannot authorize payment.
 - **Disputes.** Three failed PIN attempts lock that deal’s PIN. Either participant can raise a dispute on a nonterminal deal. The procedure sets `DISPUTED`, replaces the PIN, and resets the attempt counter and lock. A buyer can submit a 12-digit UTR for a `PAID` or `DISPUTED` deal.
-- **History and reviews.** The transition helper writes `deal_events` when the status changes. Completed deals support reviews. Stored trust scores can be recomputed by an administrator.
+- **History and reviews.** The transition helper writes `deal_events` when the status changes. Participant cancellation, administrator cancellation and expiry reopen eligible inventory when no reservation, freeze or sale remains. Sold and deleted listings stay unavailable. Completed deals support reviews. Stored trust scores can be recomputed by an administrator.
 - **Expiry.** Every 15 minutes the server attempts a PostgreSQL advisory lock before running cleanup. It checks `OPEN` deals older than 72 hours by creation time and `Contacted` or `Shipped` deals older than seven days by update time. A viewed PIN, attempted PIN, or recorded UTR sends an eligible deal to `NEEDS_ATTENTION`. Otherwise cleanup cancels it.
 
 ## Data and API reference
