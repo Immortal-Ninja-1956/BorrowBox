@@ -90,7 +90,11 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     expect(buyer.upiQrCode).toContain("am=150.25");
     expect(Object.keys(buyer).sort()).toEqual(["amount","buyerConfirmed","buyerId","createdAt","disputeCount","id","item","itemId","pinAttempts","pinLockedAt","sellerId","status","upiQrCode","utr"]);
     const others = [await sell.deals.getById({id:dealId}), ...await buy.deals.getByBuyer(),
-      ...await sell.deals.getBySeller(), ...await buy.deals.getByItem({itemId}), ...await sell.deals.getByItem({itemId})];
+      ...await sell.deals.getBySeller()];
+    for (const caller of [buy, sell]) {
+      const offers = await caller.deals.getByItem({ itemId });
+      expect(Object.keys(offers[0]).sort()).toEqual(["buyerId", "id", "status"]);
+    }
     for (const row of others) {
       expect(JSON.stringify(row)).not.toMatch(/pinHash|pinEncrypted|pinViewedAt|utrSubmittedAt|upi:\/\/|test@upi/);
       expect(row.utr).toBeNull();
@@ -122,9 +126,25 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     expect((await contact(buy))?.whatsapp).toBeNull();
   });
 
+  it("never treats a buyer-only dispute as engagement and stops contact after payment", async () => {
+    const { sell, buy, itemId, seller, key, deliver } = await fixture();
+    const contact = () => buy.user.getProfileById({ userId: seller.id, itemId });
+    await sql`UPDATE users SET whatsapp='fixture', "whatsappVerified"=1 WHERE id=${seller.id}`;
+    await buy.deals.raiseDispute(key);
+    expect((await contact())?.whatsapp).toBeNull();
+    await deliver();
+    await buy.deals.confirmDelivery(key);
+    expect((await contact())?.whatsapp).toBe("fixture");
+    await buy.deals.markPaid(key);
+    expect((await contact())?.whatsapp).toBeNull();
+    await expect(sell.admin.getDealEvents()).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
   it("omits actor email from deal timelines", async () => {
     const { buy, sell, third, key, deliver } = await fixture();
     await deliver();
+    const log = await third.admin.getDealEvents();
+    expect(log[0]).not.toHaveProperty("actorEmail");
     for (const caller of [buy, sell, third]) {
       const events = await caller.deals.getEvents(key);
       expect(events[0]).not.toHaveProperty("actorEmail");

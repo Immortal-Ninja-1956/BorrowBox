@@ -98,7 +98,7 @@ export default function ItemDetail() {
     },
     { enabled: valid && isAuthenticated && !!item }
   );
-  const { data: authenticatedSellerProfile } =
+  const { data: authenticatedSellerProfile, refetch: refreshContact } =
     trpc.user.getProfileById.useQuery(
       { userId: item?.sellerId ?? 0, itemId },
       { enabled: !!item?.sellerId && isAuthenticated, staleTime: 0, gcTime: 0 }
@@ -370,7 +370,14 @@ export default function ItemDetail() {
                   <Button
                     className="flex-1"
                     variant="outline"
-                    onClick={() => setShowWhatsAppConfirm(true)}
+                    onClick={async () => {
+                      const current = await refreshContact();
+                      if (current.isSuccess && current.data?.whatsapp) {
+                        setShowWhatsAppConfirm(true);
+                      } else {
+                        toast.error("WhatsApp contact is unavailable. Use in-app chat.");
+                      }
+                    }}
                   >
                     <MessageCircle />
                     WhatsApp
@@ -407,7 +414,7 @@ export default function ItemDetail() {
         </section>
       </div>
       <AlertDialog
-        open={showWhatsAppConfirm}
+        open={showWhatsAppConfirm && !!whatsapp}
         onOpenChange={setShowWhatsAppConfirm}
       >
         <AlertDialogContent>

@@ -1,3 +1,5 @@
+import express from "express";
+import { apiError } from "./_core/errors";
 import { describe, expect, it, vi } from "vitest";
 import { resolveResponse } from "@trpc/server/http";
 import { TRPCError } from "@trpc/server";
@@ -32,6 +34,27 @@ describe("RPC responses", () => {
       expect(JSON.stringify(log.mock.calls)).toContain(data.requestId);
       expect(JSON.stringify(log.mock.calls)).not.toContain(marker);
     } finally { log.mockRestore(); }
+  });
+
+  it("sanitizes malformed Express JSON and preserves the client status", async () => {
+    const app = express().use(express.json()).use(apiError);
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise<void>(resolve => server.once("listening", resolve));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Loopback address required");
+      const res = await fetch("http://127.0.0.1:" + address.port, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: marker,
+      });
+      expect(res.status).toBe(400);
+      const body = await res.json();
+      expect(body.requestId).toBeTruthy();
+      expect(JSON.stringify([log.mock.calls, body])).not.toContain(marker);
+    } finally {
+      server.close();
+      log.mockRestore();
+    }
   });
 
   it("does not register operator diagnostics", () => {

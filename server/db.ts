@@ -1312,7 +1312,6 @@ export async function getAllDealEventsAdmin(limit = 100) {
       reason: deal_events.reason,
       timestamp: deal_events.timestamp,
       actorName: actors.name,
-      actorEmail: actors.email,
     })
     .from(deal_events)
     .leftJoin(actors, eq(deal_events.actorId, actors.id))

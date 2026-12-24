@@ -39,8 +39,10 @@ const withItem = summary.extend({
   item: listing.extend({ deletedAt: z.date().nullable() }),
 });
 
+const itemHistory = summary.pick({ id: true, buyerId: true, status: true });
+
 export function offer(deal: Deal) {
-  return { ...summary.parse(deal), upiQrCode: null, utr: null };
+  return itemHistory.parse(deal);
 }
 
 export function dashboard(deal: Deal) {
