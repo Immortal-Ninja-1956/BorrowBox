@@ -8,6 +8,20 @@
       "when": 1784618731616,
       "tag": "0000_lucky_cerise",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798094113688,
+      "tag": "0001_align_schema",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798094134918,
+      "tag": "0002_one_sale_per_item",
+      "breakpoints": true
     }
   ]
 }

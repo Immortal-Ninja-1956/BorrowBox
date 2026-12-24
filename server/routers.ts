@@ -22,18 +22,14 @@ import {
   getItemsBySellerId,
   getPagedItems,
   updateItem,
-  updateItemStatus,
   deleteItem,
   createDeal,
   getDealById,
   getDealsByItemId,
   getDealsBySellerId,
   getDealsByBuyerId,
-  updateDealStatus,
-  confirmDealByBuyer,
-  updateDealUpiQrCode,
+  cancelDealAsAdmin,
   updateUserResetToken,
-  cancelOtherDeals,
   getUserByResetToken,
   createReview,
   getReviewsByDealId,
@@ -51,7 +47,7 @@ import {
   revokeToken,
   getDealRawById,
   updateDealPinData,
-  setDealPinViewed,
+  revealDealPin,
   incrementPinAttempts,
   lockDealPin,
   setDealUtr,
@@ -72,12 +68,12 @@ import {
   getSuggestedPrice,
   checkGlobalPinLimit,
   recordGlobalPinFailure,
-  resetGlobalPinFailures,
   getCompletedDealsCountBySellerId,
   cancelDealAtomically,
   getItemReportByUserAndItem,
 } from "./db";
-import { generatePin, decryptPin, verifyPin, generateDealTag } from "./pin";
+import { generatePin, verifyPin, generateDealTag } from "./pin";
+import { canCompleteDeal } from "../shared/dealLifecycle";
 import { checkImageSafety } from "./vision";
 import { checkTextModeration } from "./moderation";
 import { isValidCurrencyFormat } from "../shared/currency";
@@ -770,17 +766,7 @@ export const appRouter = router({
           throw new TRPCError({ code: "FORBIDDEN" });
         }
 
-        try {
-          await advanceDealStatusAtomically(input.dealId, deal.itemId, input.status, ctx.user.id);
-        } catch (e: any) {
-          if (e.message === "ANOTHER_ACTIVE_DEAL") {
-            throw new TRPCError({
-              code: "BAD_REQUEST",
-              message: "Another active deal is already in progress for this item.",
-            });
-          }
-          throw e;
-        }
+        await advanceDealStatusAtomically(input.dealId, deal.status, input.status, ctx.user.id);
 
         // Notify buyer
         if (deal.buyerId) {
@@ -843,13 +829,13 @@ export const appRouter = router({
         if (ctx.user.id !== deal.buyerId) {
           throw new TRPCError({ code: "FORBIDDEN" });
         }
-        if (!deal.buyerConfirmed)
+        if (!canCompleteDeal(deal))
           throw new TRPCError({
             code: "BAD_REQUEST",
             message: "Must confirm delivery before marking as paid",
           });
         // Mark deal as PAID and item as SOLD atomically
-        await completeDealAtomically(input.dealId, deal.itemId);
+        await completeDealAtomically(input.dealId, ctx.user.id, deal.status);
         return { success: true };
       }),
 
@@ -863,7 +849,7 @@ export const appRouter = router({
           throw new TRPCError({ code: "FORBIDDEN", message: "Unauthorized" });
         }
         try {
-          await cancelDealAtomically(input.dealId, deal.itemId, ctx.user.id);
+          await cancelDealAtomically(input.dealId, ctx.user.id, deal.status);
         } catch (err: any) {
           if (err?.message === "CANNOT_CANCEL_TERMINAL") {
             throw new TRPCError({
@@ -905,35 +891,7 @@ export const appRouter = router({
 
     getMyDealPin: protectedProcedure
       .input(z.object({ dealId: z.number() }))
-      .query(async ({ ctx, input }) => {
-        const deal = await getDealRawById(input.dealId);
-        if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
-        if (ctx.user.id !== deal.buyerId) {
-          throw new TRPCError({
-            code: "FORBIDDEN",
-            message: "Only the buyer can view the deal PIN",
-          });
-        }
-        if (["CANCELLED", "PAID"].includes(deal.status)) {
-          throw new TRPCError({
-            code: "BAD_REQUEST",
-            message: "PIN is not available for completed or cancelled deals",
-          });
-        }
-        if (!deal.pinEncrypted) {
-          throw new TRPCError({
-            code: "INTERNAL_SERVER_ERROR",
-            message: "PIN data is missing for this deal",
-          });
-        }
-        const pin = decryptPin(deal.pinEncrypted);
-        const viewedBefore = !!deal.pinViewedAt;
-        if (!deal.pinViewedAt) {
-          await setDealPinViewed(input.dealId);
-        }
-        return { pin, viewedBefore };
-      }),
+      .query(({ ctx, input }) => revealDealPin(input.dealId, ctx.user.id)),
 
     confirmWithPin: protectedProcedure
       .input(
@@ -952,10 +910,10 @@ export const appRouter = router({
             message: "Only the seller can confirm with PIN",
           });
         }
-        if (deal.status === "PAID" || deal.status === "CANCELLED") {
+        if (!canCompleteDeal(deal)) {
           throw new TRPCError({
             code: "BAD_REQUEST",
-            message: "This deal is already completed or cancelled",
+            message: "PIN entry requires a confirmed delivery on an active deal.",
           });
         }
         if (deal.pinLockedAt) {
@@ -1000,9 +958,7 @@ export const appRouter = router({
           });
         }
 
-        // Success — clear global failures and atomically complete the deal
-        await resetGlobalPinFailures(ctx.user.id);
-        await completeDealAtomically(input.dealId, deal.itemId);
+        await completeDealAtomically(input.dealId, ctx.user.id, deal.status, deal.pinHash);
         return { success: true };
       }),
 
@@ -1065,7 +1021,7 @@ export const appRouter = router({
           });
         }
         // Set status to DISPUTED
-        await setDealDisputed(input.dealId, ctx.user.id);
+        await setDealDisputed(input.dealId, ctx.user.id, deal.status);
         // Regenerate PIN (invalidates old one, resets attempts)
         const newPin = await generatePin();
         await updateDealPinData(input.dealId, {
@@ -1246,13 +1202,7 @@ export const appRouter = router({
     deleteDeal: adminProcedure
       .input(z.object({ dealId: z.number() }))
       .mutation(async ({ ctx, input }) => {
-        await updateDealStatus(input.dealId, "CANCELLED");
-        await logAdminAction({
-          adminId: ctx.user.id,
-          action: "CANCEL_DEAL",
-          targetId: input.dealId,
-          details: `Cancelled deal ID ${input.dealId}`,
-        });
+        await cancelDealAsAdmin(input.dealId, ctx.user.id);
         return { success: true };
       }),
     getReports: adminProcedure

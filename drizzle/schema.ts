@@ -8,6 +8,7 @@ import {
   decimal,
   integer,
   index,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
@@ -100,6 +101,9 @@ export const deals = pgTable("deals", {
 }, (table) => {
   return {
     buyerIdStatusIdx: index("deals_buyerId_status_idx").on(table.buyerId, table.status),
+    oneSalePerItem: uniqueIndex("deals_one_paid_per_item")
+      .on(table.itemId)
+      .where(sql`${table.status} = 'PAID'`),
     sellerIdStatusIdx: index("deals_sellerId_status_idx").on(table.sellerId, table.status),
   };
 });

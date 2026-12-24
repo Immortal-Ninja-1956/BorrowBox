@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "deals_one_paid_per_item" ON "deals" USING btree ("itemId") WHERE "deals"."status" = 'PAID';

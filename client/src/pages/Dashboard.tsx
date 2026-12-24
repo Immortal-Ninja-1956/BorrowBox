@@ -43,7 +43,14 @@ export default function Dashboard() {
     isError: salesError,
     isLoading,
     refetch: refetchDeals,
-  } = trpc.deals.getBySeller.useQuery(undefined, { enabled: isAuthenticated });
+  } = trpc.deals.getBySeller.useQuery(undefined, {
+    enabled: isAuthenticated,
+    refetchInterval: query =>
+      tab === "listings" && query.state.data?.some(deal =>
+        deal.status === "DELIVERED" || deal.status === "CONFIRMED"
+      ) ? 10000 : false,
+    refetchIntervalInBackground: false,
+  });
 
   const {
     data: buyerDeals,

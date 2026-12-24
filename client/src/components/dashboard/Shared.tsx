@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
+import { canCompleteDeal, canParticipantCancel, isValidDealTransition } from "@shared/dealLifecycle";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -60,7 +61,8 @@ export function getCategoryMeta(category?: string) {
   return categoryMetadata[normalized] || categoryMetadata["Other"];
 }
 
-export const statusFlow = ["OPEN", "Shipped", "DELIVERED"];
+export const statusFlow = ["OPEN", "Shipped", "DELIVERED"] as const;
+type SellerStatusFlow = typeof statusFlow;
 export const statusLabels: Record<string, string> = {
   OPEN: "Open",
   Shipped: "Meetup Arranged",
@@ -198,7 +200,7 @@ export function DealCard({
   onTriggerReviewOpenHandled,
 }: {
   deal: any;
-  statusFlow: string[];
+  statusFlow: SellerStatusFlow;
   statusLabels: Record<string, string>;
   onStatusUpdate: (status: string) => void;
   onCancel: () => void;
@@ -206,7 +208,7 @@ export function DealCard({
   triggerReviewOpen?: boolean;
   onTriggerReviewOpenHandled?: () => void;
 }) {
-  const currentStatusIndex = statusFlow.indexOf(deal.status);
+  const paymentReady = canCompleteDeal(deal) && deal.item?.status === "DELIVERED" && !deal.item.deletedAt;
   const [pin, setPin] = useState("");
   const [isSuccess, setIsSuccess] = useState(false);
   const [shakeError, setShakeError] = useState(false);
@@ -225,6 +227,7 @@ export function DealCard({
       });
       toast.success("Deal completed successfully!");
       trpcContext.deals.getBySeller.invalidate();
+      trpcContext.items.getBySeller.invalidate();
     },
     onError: err => {
       setShakeError(true);
@@ -308,7 +311,7 @@ export function DealCard({
           </DialogContent>
         </Dialog>
 
-        {deal.status !== "PAID" && deal.status !== "CANCELLED" && (
+        {canParticipantCancel(deal.status) && (
           <AlertDialog>
             <AlertDialogTrigger asChild>
               <Button
@@ -344,7 +347,7 @@ export function DealCard({
           </AlertDialog>
         )}
 
-        {deal.status !== "PAID" && deal.status !== "CANCELLED" && (
+        {isValidDealTransition(deal.status, "DISPUTED") && (
           <AlertDialog>
             <AlertDialogTrigger asChild>
               <Button
@@ -389,13 +392,13 @@ export function DealCard({
             Update Status Workflow:
           </p>
           <div className="flex gap-2.5 flex-wrap">
-            {statusFlow.map((status, index) => (
+            {statusFlow.map(status => (
               <button
                 key={status}
                 onClick={() => onStatusUpdate(status)}
-                disabled={isUpdating || index <= currentStatusIndex}
+                disabled={isUpdating || !isValidDealTransition(deal.status, status)}
                 className={`px-4 py-2 rounded-xl text-xs font-bold border transition-all ${
-                  index <= currentStatusIndex
+                  !isValidDealTransition(deal.status, status)
                     ? "bg-muted border-border/30 text-muted-foreground cursor-not-allowed"
                     : "bg-primary border-primary text-primary-foreground hover:bg-primary/95 shadow-xs shadow-primary/10 hover:scale-102"
                 }`}
@@ -417,6 +420,8 @@ export function DealCard({
             {isDisputed
               ? "⚠️ This deal is disputed. Please coordinate with the buyer."
               : "⚠️ This deal needs your attention."}
+            {" "}Payment is paused. Once resolved, mark the item delivered
+            and ask the buyer to confirm receipt again.
           </p>
         </div>
       )}
@@ -434,7 +439,7 @@ export function DealCard({
         </div>
       )}
 
-      {deal.status === "CONFIRMED" && (
+      {deal.status === "CONFIRMED" && paymentReady && (
         <div className="bg-purple-500/10 border border-purple-500/25 rounded-xl p-4.5 mb-6">
           <p className="text-purple-600 dark:text-purple-400 font-bold text-sm">
             ✓ Buyer has confirmed delivery. Waiting for buyer to scan your QR
@@ -443,7 +448,7 @@ export function DealCard({
         </div>
       )}
 
-      {(deal.status === "DELIVERED" || deal.status === "CONFIRMED") && (
+      {paymentReady && (
         <div
           className={`relative overflow-hidden transition-all duration-500 rounded-xl p-6 mt-4 border ${
             isSuccess
@@ -637,7 +642,7 @@ export function PurchasedDealCard({
   };
 
   const isDelivered = deal.status === "DELIVERED";
-  const isConfirmed = deal.buyerConfirmed === 1;
+  const isConfirmed = canCompleteDeal(deal) || deal.status === "PAID";
 
   return (
     <div className="bg-card border border-border rounded-xl p-4 sm:p-6 shadow-xs transition-all flex flex-col gap-6">
@@ -779,7 +784,7 @@ export function PurchasedDealCard({
             </DialogContent>
           </Dialog>
 
-          {deal.status !== "PAID" && deal.status !== "CANCELLED" && (
+          {canParticipantCancel(deal.status) && (
             <AlertDialog>
               <AlertDialogTrigger asChild>
                 <Button
