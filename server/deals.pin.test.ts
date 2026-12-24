@@ -87,7 +87,7 @@ describe("PIN-Based Deal Completion", () => {
       const res = await caller.deals.confirmWithPin({ dealId: 100, pin: "123456" });
 
       expect(res.success).toBe(true);
-      expect(db.completeDealAtomically).toHaveBeenCalledWith(100, 200);
+      expect(db.completeDealAtomically).toHaveBeenCalledWith(100, 2, "mock-hash");
     });
 
     it("should increment attempts on wrong pin and lock at 3", async () => {

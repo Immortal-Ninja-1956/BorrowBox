@@ -22,18 +22,14 @@ import {
   getItemsBySellerId,
   getPagedItems,
   updateItem,
-  updateItemStatus,
   deleteItem,
   createDeal,
   getDealById,
   getDealsByItemId,
   getDealsBySellerId,
   getDealsByBuyerId,
-  updateDealStatus,
-  confirmDealByBuyer,
-  updateDealUpiQrCode,
+  cancelDealAsAdmin,
   updateUserResetToken,
-  cancelOtherDeals,
   getUserByResetToken,
   createReview,
   getReviewsByDealId,
@@ -770,17 +766,7 @@ export const appRouter = router({
           throw new TRPCError({ code: "FORBIDDEN" });
         }
 
-        try {
-          await advanceDealStatusAtomically(input.dealId, deal.itemId, input.status, ctx.user.id);
-        } catch (e: any) {
-          if (e.message === "ANOTHER_ACTIVE_DEAL") {
-            throw new TRPCError({
-              code: "BAD_REQUEST",
-              message: "Another active deal is already in progress for this item.",
-            });
-          }
-          throw e;
-        }
+        await advanceDealStatusAtomically(input.dealId, deal.status, input.status, ctx.user.id);
 
         // Notify buyer
         if (deal.buyerId) {
@@ -849,7 +835,7 @@ export const appRouter = router({
             message: "Must confirm delivery before marking as paid",
           });
         // Mark deal as PAID and item as SOLD atomically
-        await completeDealAtomically(input.dealId, deal.itemId);
+        await completeDealAtomically(input.dealId, ctx.user.id);
         return { success: true };
       }),
 
@@ -863,7 +849,7 @@ export const appRouter = router({
           throw new TRPCError({ code: "FORBIDDEN", message: "Unauthorized" });
         }
         try {
-          await cancelDealAtomically(input.dealId, deal.itemId, ctx.user.id);
+          await cancelDealAtomically(input.dealId, ctx.user.id, deal.status);
         } catch (err: any) {
           if (err?.message === "CANNOT_CANCEL_TERMINAL") {
             throw new TRPCError({
@@ -1002,7 +988,7 @@ export const appRouter = router({
 
         // Success — clear global failures and atomically complete the deal
         await resetGlobalPinFailures(ctx.user.id);
-        await completeDealAtomically(input.dealId, deal.itemId);
+        await completeDealAtomically(input.dealId, ctx.user.id, deal.pinHash);
         return { success: true };
       }),
 
@@ -1246,13 +1232,7 @@ export const appRouter = router({
     deleteDeal: adminProcedure
       .input(z.object({ dealId: z.number() }))
       .mutation(async ({ ctx, input }) => {
-        await updateDealStatus(input.dealId, "CANCELLED");
-        await logAdminAction({
-          adminId: ctx.user.id,
-          action: "CANCEL_DEAL",
-          targetId: input.dealId,
-          details: `Cancelled deal ID ${input.dealId}`,
-        });
+        await cancelDealAsAdmin(input.dealId, ctx.user.id);
         return { success: true };
       }),
     getReports: adminProcedure

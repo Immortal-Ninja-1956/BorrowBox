@@ -5,7 +5,7 @@ import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { appRouter } from "./routers";
-import { closeDbConnection } from "./db";
+import { closeDbConnection, expireOldDeals } from "./db";
 import type { TrpcContext } from "./_core/context";
 
 // Opt in explicitly. Never use the application's configured database for fixtures.
@@ -113,6 +113,128 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
       await old.end();
       await admin`DROP DATABASE ${admin(upgrade)}`;
     }
+  });
+
+
+  it("records one receipt after delivery and rejects competing or unauthorized changes", async () => {
+    const { sell, buy, third, key, dealId, deliver, deal, item, buyer } = await fixture();
+    await expect(buy.deals.confirmDelivery(key)).rejects.toThrow();
+    await expect(third.deals.cancel(key)).rejects.toThrow();
+    await sell.deals.updateStatus({ dealId, status: "Shipped" });
+    await deliver();
+    await expect(sell.deals.confirmDelivery(key)).rejects.toThrow();
+    const results = await Promise.allSettled([buy.deals.confirmDelivery(key), buy.deals.confirmDelivery(key)]);
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    expect(await deal()).toMatchObject({ status: "CONFIRMED", buyerConfirmed: 1, pinViewedAt: null });
+    expect((await deal()).upiQrCode).toContain("am=150.25");
+    expect((await item()).status).toBe("DELIVERED");
+    await expect(deliver()).rejects.toThrow();
+    const events = await buy.deals.getEvents(key);
+    expect(events.map(e => e.toStatus)).toEqual(["Shipped", "DELIVERED", "CONFIRMED"]);
+    expect(events.at(-1)?.actorId).toBe(buyer.id);
+  });
+
+  it("serializes two sellers' actions on competing requests for one listing", async () => {
+    const { sell, third, itemId, dealId } = await fixture();
+    const second = await third.deals.create({ itemId });
+    const results = await Promise.allSettled([dealId, second.dealId].map(id =>
+      sell.deals.updateStatus({ dealId: id, status: "Shipped" })));
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    const records = await sql`SELECT status FROM deals WHERE "itemId"=${itemId}`;
+    expect(records.map(d => d.status).sort()).toEqual(["CANCELLED", "Shipped"]);
+    await expect(third.deals.create({ itemId })).rejects.toThrow();
+  });
+
+  it("rolls back deal and inventory writes when event insertion fails", async () => {
+    const { deliver, item, deal } = await fixture();
+    await sql`ALTER TABLE deal_events ADD CONSTRAINT simulate_failure CHECK (false) NOT VALID`;
+    try {
+      await expect(deliver()).rejects.toThrow();
+      expect((await item()).status).toBe("OPEN");
+      expect((await deal()).status).toBe("OPEN");
+    } finally {
+      await sql`ALTER TABLE deal_events DROP CONSTRAINT simulate_failure`;
+    }
+  });
+
+  it.each(["buyer", "seller", "admin"])("reconciles a reservation cancelled by %s", async actor => {
+    const { buy, sell, third, key, deliver, deal, item } = await fixture();
+    await deliver();
+    if (actor === "admin") await third.admin.deleteDeal(key);
+    else await (actor === "buyer" ? buy : sell).deals.cancel(key);
+    expect((await item()).status).toBe("OPEN");
+    expect((await deal()).status).toBe("CANCELLED");
+    await expect(deliver()).rejects.toThrow();
+    expect((await buy.deals.getEvents(key)).at(-1)?.toStatus).toBe("CANCELLED");
+  });
+
+  it.each(["OPEN", "Contacted", "Shipped"] as const)("expires stale %s once and records the event", async status => {
+    const { itemId, dealId, deal, item, buy, key } = await fixture();
+    await sql`UPDATE deals SET status=${status}, "createdAt"=now()-interval '8 days',
+      "updatedAt"=now()-interval '8 days' WHERE id=${dealId}`;
+    await sql`UPDATE items SET status=${status} WHERE id=${itemId}`;
+    await Promise.all([expireOldDeals(), expireOldDeals()]);
+    expect((await deal()).status).toBe("CANCELLED");
+    expect((await item()).status).toBe("OPEN");
+    expect(await buy.deals.getEvents(key)).toHaveLength(1);
+  });
+
+  it("keeps a frozen shipped reservation unavailable during cleanup", async () => {
+    const { sell, dealId, deal, item, buy, key } = await fixture();
+    await sell.deals.updateStatus({ dealId, status: "Shipped" });
+    await sql`UPDATE deals SET "updatedAt"=now()-interval '8 days',"pinAttempts"=1 WHERE id=${dealId}`;
+    await expireOldDeals();
+    expect((await deal()).status).toBe("NEEDS_ATTENTION");
+    expect((await item()).status).toBe("Shipped");
+    await expect(buy.deals.cancel(key)).rejects.toThrow();
+  });
+
+
+  it("keeps another reservation, a sale or a deleted listing unavailable on expiry", async () => {
+    for (const state of ["reservation", "sale", "deleted"]) {
+      const { itemId, dealId, item, deal, other, seller } = await fixture();
+      await sql`UPDATE deals SET status='Shipped', "updatedAt"=now()-interval '8 days' WHERE id=${dealId}`;
+      await sql`UPDATE items SET status=${state === "sale" ? "SOLD" : "Shipped"},
+        "deletedAt"=${state === "deleted" ? new Date().toISOString() : null} WHERE id=${itemId}`;
+      if (state !== "deleted") {
+        await sql`INSERT INTO deals ("itemId","sellerId","buyerId",amount,status)
+          VALUES (${itemId},${seller.id},${other.id},25,${state === "sale" ? "PAID" : "Shipped"})`;
+      }
+      await expireOldDeals();
+      expect((await deal()).status).toBe("CANCELLED");
+      expect((await item()).status).toBe(state === "sale" ? "SOLD" : "Shipped");
+    }
+  });
+
+  it("serializes cancellation and dispute without a stale second transition", async () => {
+    const { sell, buy, key, deliver, item, deal } = await fixture();
+    await deliver();
+    const results = await Promise.allSettled([sell.deals.cancel(key), buy.deals.raiseDispute(key)]);
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    const status = (await deal()).status;
+    expect(["CANCELLED", "DISPUTED"]).toContain(status);
+    expect((await item()).status).toBe(status === "CANCELLED" ? "OPEN" : "DELIVERED");
+    expect((await buy.deals.getEvents(key)).map(e => e.toStatus)).toEqual(["DELIVERED", status]);
+  });
+
+  it("allows only one sale when legacy requests compete for the same listing", async () => {
+    const { sell, buy, third, itemId, key, item } = await fixture();
+    const second = await third.deals.create({ itemId });
+    await sql`UPDATE deals SET status='CONFIRMED', "buyerConfirmed"=1 WHERE "itemId"=${itemId}`;
+    await sql`UPDATE items SET status='DELIVERED' WHERE id=${itemId}`;
+    const firstPin = await buy.deals.getMyDealPin(key);
+    const secondPin = await third.deals.getMyDealPin(second);
+    const results = await Promise.allSettled([
+      sell.deals.confirmWithPin({ ...key, pin: firstPin.pin }),
+      sell.deals.confirmWithPin({ dealId: second.dealId, pin: secondPin.pin }),
+    ]);
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    expect((await item()).status).toBe("SOLD");
+    expect(await sql`SELECT id FROM deals WHERE "itemId"=${itemId} AND status='PAID'`).toHaveLength(1);
+    const loser = results[0].status === "fulfilled" ? second : key;
+    await expect(sell.deals.confirmWithPin({ dealId: loser.dealId,
+      pin: loser === key ? firstPin.pin : secondPin.pin })).rejects.toThrow();
+    expect((await item()).status).toBe("SOLD");
   });
 
   it("enforces one paid deal per listing even for concurrent direct writes", async () => {
