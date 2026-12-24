@@ -660,6 +660,126 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     expect((await deal()).status).toBe("PAID");
   });
 
+  async function confirmed() {
+    const f = await fixture();
+    await f.deliver();
+    await f.buy.deals.confirmDelivery(f.key);
+    const { pin } = await f.buy.deals.getMyDealPin(f.key);
+    const failures = async () => (await sql`SELECT * FROM user_pin_failures WHERE "userId"=${f.seller.id}`)[0];
+    const guess = (value = "000000") => f.sell.deals.confirmWithPin({ ...f.key, pin: value });
+    return { ...f, pin, failures, guess };
+  }
+
+  it("rolls back generation and persistence failures, then admits one competing dispute", async () => {
+    const f = await confirmed();
+    await f.guess().catch(() => {});
+    const before = await f.deal();
+    await expect(f.third.deals.raiseDispute(f.key)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    const key = process.env.PIN_ENCRYPTION_KEY!;
+    try {
+      process.env.PIN_ENCRYPTION_KEY = "";
+      await expect(f.buy.deals.raiseDispute(f.key)).rejects.toThrow();
+    } finally {
+      process.env.PIN_ENCRYPTION_KEY = key;
+    }
+    expect(await f.deal()).toEqual(before);
+    await sql`ALTER TABLE deals ADD CONSTRAINT fail_replacement CHECK ("disputeCount" = 0) NOT VALID`;
+    try {
+      await expect(f.buy.deals.raiseDispute(f.key)).rejects.toThrow();
+    } finally {
+      await sql`ALTER TABLE deals DROP CONSTRAINT fail_replacement`;
+    }
+    expect(await f.deal()).toEqual(before);
+    expect(await f.buy.deals.getEvents(f.key)).toHaveLength(2);
+    const results = await Promise.allSettled([
+      f.buy.deals.raiseDispute(f.key), f.sell.deals.raiseDispute(f.key),
+    ]);
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    const after = await f.deal();
+    expect(after).toMatchObject({ status: "DISPUTED", disputeCount: 1, pinAttempts: 0,
+      pinLockedAt: null, pinViewedAt: null });
+    expect(after.pinEncrypted).not.toBe(before.pinEncrypted);
+    expect(after.pinHash).not.toBe(before.pinHash);
+    expect((await f.failures()).failureCount).toBe(1);
+    expect(await f.buy.deals.getEvents(f.key)).toHaveLength(3);
+  });
+
+  it("charges only three concurrent guesses and reports the committed remaining attempts", async () => {
+    const f = await confirmed();
+    const errors = await Promise.all(Array.from({ length: 4 }, () => f.guess().catch(e => e.message)));
+    expect(errors).toEqual(expect.arrayContaining([
+      expect.stringContaining("2 attempt"), expect.stringContaining("1 attempt"),
+      expect.stringContaining("now locked"), expect.stringContaining("entry is locked"),
+    ]));
+    await expect(f.guess(f.pin)).rejects.toThrow(/locked/);
+    expect((await f.deal()).pinAttempts).toBe(3);
+    expect((await f.deal()).pinLockedAt).toBeTruthy();
+    expect((await f.failures()).failureCount).toBe(3);
+    await f.sell.deals.raiseDispute(f.key);
+    expect(await f.deal()).toMatchObject({ pinLockedAt: null, pinAttempts: 0, pinViewedAt: null });
+  });
+
+  it("serializes global expiry, threshold and alert across listings", async () => {
+    const f = await confirmed();
+    const { itemId } = await f.sell.items.create({ title: "Linear Algebra Book", amount: "125" });
+    const key = await f.buy.deals.create({ itemId });
+    await f.sell.deals.updateStatus({ dealId: key.dealId, status: "DELIVERED" });
+    await f.buy.deals.confirmDelivery({ dealId: key.dealId });
+    const race = () => Promise.allSettled([f.guess(),
+      f.sell.deals.confirmWithPin({ dealId: key.dealId, pin: "000000" })]);
+    await sql`INSERT INTO user_pin_failures ("userId","failureCount","resetAt")
+      VALUES (${f.seller.id},15,'2001-01-01')`;
+    await race();
+    const reset = await f.failures();
+    expect(reset.failureCount).toBe(2);
+    await sql`UPDATE user_pin_failures SET "failureCount"=14 WHERE "userId"=${f.seller.id}`;
+    const results = await race();
+    expect(results.filter(r => r.status === "rejected" && r.reason.code === "TOO_MANY_REQUESTS")).toHaveLength(1);
+    await expect(f.guess(f.pin)).rejects.toThrow(/Global PIN limit/);
+    expect(await f.failures()).toMatchObject({ failureCount: 15, resetAt: reset.resetAt });
+    const rows = await sql`SELECT "pinAttempts" FROM deals WHERE "sellerId"=${f.seller.id}`;
+    expect(rows.map(r => r.pinAttempts).sort()).toEqual([1, 2]);
+    expect(await sql`SELECT id FROM item_reports WHERE "reporterId"=${f.seller.id}`).toHaveLength(1);
+  });
+
+  it("rolls back counters on failed persistence and resets only after committed sale", async () => {
+    const f = await confirmed();
+    await sql`ALTER TABLE deals ADD CONSTRAINT fail_attempt CHECK ("pinAttempts" = 0) NOT VALID`;
+    try {
+      await expect(f.guess()).rejects.toThrow();
+    } finally {
+      await sql`ALTER TABLE deals DROP CONSTRAINT fail_attempt`;
+    }
+    expect(await f.failures()).toBeUndefined();
+    expect((await f.deal()).pinAttempts).toBe(0);
+    await expect(f.guess()).rejects.toThrow(/2 attempt/);
+    await sql`ALTER TABLE items ADD CONSTRAINT fail_sale CHECK (status <> 'SOLD') NOT VALID`;
+    try {
+      await expect(f.guess(f.pin)).rejects.toThrow();
+    } finally {
+      await sql`ALTER TABLE items DROP CONSTRAINT fail_sale`;
+    }
+    expect((await f.deal()).status).toBe("CONFIRMED");
+    expect(await f.buy.deals.getEvents(f.key)).toHaveLength(2);
+    expect((await f.failures()).failureCount).toBe(1);
+    await f.guess(f.pin);
+    expect(await f.failures()).toBeUndefined();
+  });
+
+  it("rechecks the actor and serializes a dispute against completion", async () => {
+    const f = await confirmed();
+    await sql`UPDATE users SET "isBanned"=1 WHERE id=${f.seller.id}`;
+    await expect(f.guess(f.pin)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(f.sell.deals.raiseDispute(f.key)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await sql`UPDATE users SET "isBanned"=0 WHERE id=${f.seller.id}`;
+    const results = await Promise.allSettled([f.guess(f.pin), f.buy.deals.raiseDispute(f.key)]);
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    const paid = results[0].status === "fulfilled";
+    expect(await f.deal()).toMatchObject({ status: paid ? "PAID" : "DISPUTED", disputeCount: paid ? 0 : 1 });
+    expect((await f.item()).status).toBe(paid ? "SOLD" : "DELIVERED");
+    expect(await f.buy.deals.getEvents(f.key)).toHaveLength(3);
+  });
+
   it("enforces one paid deal per listing even for concurrent direct writes", async () => {
     const { itemId, seller, buyer, other } = await fixture();
     const results = await Promise.allSettled([buyer, other].map(user => sql`

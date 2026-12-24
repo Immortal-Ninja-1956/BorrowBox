@@ -17,7 +17,7 @@ import crypto from "crypto";
 
 import { parseCurrencyAmount } from "../shared/currency";
 import { canCompleteDeal, canParticipantCancel, isDealFrozen, isValidDealTransition } from "../shared/dealLifecycle";
-import { decryptPin } from "./pin";
+import { decryptPin, generatePin, verifyPin } from "./pin";
 
 
 import { databaseConfig } from "./databaseConfig";
@@ -395,29 +395,6 @@ export async function createDeal(data: {
   });
 }
 
-export async function updateDealPinData(
-  dealId: number,
-  data: {
-    pinHash: string;
-    pinEncrypted: string;
-    pinAttempts?: number;
-    pinLockedAt?: Date | null;
-  }
-) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  return await db
-    .update(deals)
-    .set({
-      pinViewedAt: null,
-      pinHash: data.pinHash,
-      pinEncrypted: data.pinEncrypted,
-      pinAttempts: data.pinAttempts ?? 0,
-      pinLockedAt: data.pinLockedAt ?? null,
-    })
-    .where(eq(deals.id, dealId));
-}
-
 export async function revealDealPin(dealId: number, buyerId: number) {
   return withLockedDeal(dealId, async (tx, deal, item) => {
     if (buyerId !== deal.buyerId) {
@@ -435,24 +412,6 @@ export async function revealDealPin(dealId: number, buyerId: number) {
     }
     return { pin, viewedBefore: !!deal.pinViewedAt };
   });
-}
-
-export async function incrementPinAttempts(dealId: number) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  return await db
-    .update(deals)
-    .set({ pinAttempts: sql`${deals.pinAttempts} + 1` })
-    .where(eq(deals.id, dealId));
-}
-
-export async function lockDealPin(dealId: number) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  return await db
-    .update(deals)
-    .set({ pinLockedAt: new Date() })
-    .where(eq(deals.id, dealId));
 }
 
 export async function setDealUtr(dealId: number, utr: string) {
@@ -496,10 +455,18 @@ async function lockListing(tx: Transaction, itemId: number) {
 async function withLockedDeal<T>(
   dealId: number,
   action: (tx: Transaction, deal: Deal, item: Item) => Promise<T>,
+  actorId?: number,
 ) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
   return db.transaction(async tx => {
+    // Match the account -> listing -> deal order used when creating obligations.
+    if (actorId !== undefined) {
+      const [actor] = await tx.select({ id: users.id }).from(users).where(and(
+        eq(users.id, actorId), isNull(users.deletedAt), eq(users.isBanned, 0),
+      )).for("update");
+      if (!actor) throw new PublicError({ code: "FORBIDDEN" });
+    }
     const [ref] = await tx.select({ itemId: deals.itemId }).from(deals).where(eq(deals.id, dealId));
     if (!ref) throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
     const item = await lockListing(tx, ref.itemId);
@@ -542,11 +509,17 @@ export async function setDealDisputed(dealId: number, actorId: number, expected:
     if (deal.disputeCount >= 3) {
       conflict("Dispute limit reached for this deal (maximum 3 disputes allowed). Please contact support for manual resolution.");
     }
+    const replacement = await generatePin();
+    if (deal.pinHash && await verifyPin(replacement.plain, deal.pinHash)) {
+      conflict("Could not replace the PIN. Please retry.");
+    }
     await transition(tx, deal, "DISPUTED", actorId, "Dispute raised");
     await tx.update(deals).set({
       disputedAt: new Date(), disputeCount: deal.disputeCount + 1,
+      pinHash: replacement.hash, pinEncrypted: replacement.encrypted,
+      pinViewedAt: null, pinAttempts: 0, pinLockedAt: null,
     }).where(eq(deals.id, deal.id));
-  });
+  }, actorId);
 }
 
 export async function getDealRawById(dealId: number) {
@@ -560,34 +533,87 @@ export async function getDealRawById(dealId: number) {
   return result.length > 0 ? result[0] : null;
 }
 
-export async function completeDealAtomically(
-  dealId: number, actorId: number, expected: Status, verifiedHash?: string,
-) {
-  await withLockedDeal(dealId, async (tx, deal, item) => {
-    if (verifiedHash !== undefined) {
-      if (deal.sellerId !== actorId) throw new PublicError({ code: "FORBIDDEN" });
-      if (deal.pinLockedAt || deal.pinHash !== verifiedHash) conflict("PIN changed or locked.");
-    } else if (deal.buyerId !== actorId) {
-      throw new PublicError({ code: "FORBIDDEN" });
+const GLOBAL_PIN_FAILURE_LIMIT = 15;
+const DEAL_PIN_FAILURE_LIMIT = 3;
+
+export async function confirmDealPin(dealId: number, actorId: number, pin: string) {
+  // A rejected guess must commit its counters before the RPC returns an error.
+  const attempts = await withLockedDeal(dealId, async (tx, deal, item) => {
+    if (deal.sellerId !== actorId) {
+      throw new PublicError({ code: "FORBIDDEN", message: "Only the seller can confirm with PIN" });
     }
+    if (!canCompleteDeal(deal) || item.status !== "DELIVERED" || item.deletedAt) {
+      conflict("PIN entry requires a confirmed delivery on an active deal.");
+    }
+    if (deal.pinLockedAt || deal.pinAttempts >= DEAL_PIN_FAILURE_LIMIT) {
+      throw new PublicError({ code: "BAD_REQUEST", message: "PIN entry is locked. Please raise a dispute to unlock." });
+    }
+    if (!deal.pinHash) conflict("PIN unavailable for this deal.");
+
+    // The seller row serializes first failures, window resets and successes
+    // across listings even when there is no counter row to lock yet.
+    const now = sql`statement_timestamp() AT TIME ZONE 'UTC'`;
+    const [window] = await tx.select().from(user_pin_failures).where(and(
+      eq(user_pin_failures.userId, actorId), sql`${user_pin_failures.resetAt} > ${now}`,
+    )).for("update");
+    if (window && window.failureCount >= GLOBAL_PIN_FAILURE_LIMIT) {
+      throw new PublicError({ code: "TOO_MANY_REQUESTS", message: "Global PIN limit exceeded. Try again later." });
+    }
+    if (await verifyPin(pin, deal.pinHash)) {
+      await finishSale(tx, deal, item, actorId);
+      await tx.delete(user_pin_failures).where(eq(user_pin_failures.userId, actorId));
+      return 0;
+    }
+
+    const failureCount = (window?.failureCount ?? 0) + 1;
+    const resetAt = window?.resetAt ?? sql`(${now}) + interval '1 hour'`;
+    await tx.insert(user_pin_failures).values({ userId: actorId, failureCount, resetAt })
+      .onConflictDoUpdate({ target: user_pin_failures.userId, set: window ? { failureCount } : { failureCount, resetAt } });
+    const pinAttempts = deal.pinAttempts + 1;
+    await tx.update(deals).set({
+      pinAttempts, pinLockedAt: pinAttempts === DEAL_PIN_FAILURE_LIMIT ? now : null,
+    }).where(eq(deals.id, dealId));
+    if (failureCount === GLOBAL_PIN_FAILURE_LIMIT) {
+      await tx.insert(item_reports).values({
+        itemId: item.id, reporterId: actorId, reason: "Security Alert: Brute Force",
+        description: "Global PIN failure limit reached. PIN verification locked until the window resets.",
+      });
+    }
+    return pinAttempts;
+  }, actorId);
+
+  if (attempts) {
+    throw new PublicError({
+      code: "BAD_REQUEST",
+      message: attempts === DEAL_PIN_FAILURE_LIMIT
+        ? "PIN is now locked after 3 failed attempts. Raise a dispute to reset."
+        : `Incorrect PIN. ${DEAL_PIN_FAILURE_LIMIT - attempts} attempt(s) remaining.`,
+    });
+  }
+}
+
+export async function completeDealAtomically(dealId: number, actorId: number, expected: Status) {
+  await withLockedDeal(dealId, async (tx, deal, item) => {
+    if (deal.buyerId !== actorId) throw new PublicError({ code: "FORBIDDEN" });
     if (deal.status !== expected || !canCompleteDeal(deal)) conflict("Deal is not ready for payment.");
     if (item.status !== "DELIVERED" || item.deletedAt) conflict("Listing is not awaiting payment.");
-    const others = await tx.select().from(deals).where(and(
-      eq(deals.itemId, item.id), ne(deals.id, deal.id), ne(deals.status, "CANCELLED"),
-    )).for("update");
-    if (others.some(other => other.status === "PAID")) conflict("This listing has already been sold.");
-    // Reconcile stray offers from older data. Preserve disputes and evidence.
-    for (const other of others) {
-      if (other.status === "OPEN") {
-        await transition(tx, other, "CANCELLED", actorId, "Listing sold to another buyer");
-      }
-    }
-    await transition(tx, deal, "PAID", actorId, "Deal payment completed");
-    await tx.update(items).set({ status: "SOLD" }).where(eq(items.id, item.id));
-    if (verifiedHash !== undefined) {
-      await tx.delete(user_pin_failures).where(eq(user_pin_failures.userId, actorId));
-    }
+    await finishSale(tx, deal, item, actorId);
   });
+}
+
+async function finishSale(tx: Transaction, deal: Deal, item: Item, actorId: number) {
+  const others = await tx.select().from(deals).where(and(
+    eq(deals.itemId, item.id), ne(deals.id, deal.id), ne(deals.status, "CANCELLED"),
+  )).for("update");
+  if (others.some(other => other.status === "PAID")) conflict("This listing has already been sold.");
+  // Reconcile stray offers from older data. Preserve disputes and evidence.
+  for (const other of others) {
+    if (other.status === "OPEN") {
+      await transition(tx, other, "CANCELLED", actorId, "Listing sold to another buyer");
+    }
+  }
+  await transition(tx, deal, "PAID", actorId, "Deal payment completed");
+  await tx.update(items).set({ status: "SOLD" }).where(eq(items.id, item.id));
 }
 
 // A legacy receipt may still have a saved UPI link during a freeze.
@@ -1398,84 +1424,3 @@ export async function getSuggestedPrice(options: { category?: string; title?: st
     matchedBy,
   };
 }
-
-// ─── Global PIN Failure Tracking ──────────────────────────────────────────────
-
-const GLOBAL_PIN_FAILURE_LIMIT = 15;
-const GLOBAL_PIN_WINDOW_MS = 60 * 60 * 1000; // 1 hour
-
-export async function checkGlobalPinLimit(userId: number): Promise<boolean> {
-  const db = await getDb();
-  if (!db) return false;
-
-  const result = await db
-    .select()
-    .from(user_pin_failures)
-    .where(eq(user_pin_failures.userId, userId))
-    .limit(1);
-
-  if (result.length === 0) return false;
-
-  const record = result[0];
-  if (Date.now() < record.resetAt.getTime() && record.failureCount >= GLOBAL_PIN_FAILURE_LIMIT) {
-    return true; // limit exceeded
-  }
-  return false;
-}
-
-export async function recordGlobalPinFailure(userId: number, dealId: number): Promise<{ count: number; hitLimit: boolean }> {
-  const db = await getDb();
-  if (!db) return { count: 1, hitLimit: false };
-
-  const now = new Date();
-  const resetAt = new Date(now.getTime() + GLOBAL_PIN_WINDOW_MS);
-
-  const existing = await db
-    .select()
-    .from(user_pin_failures)
-    .where(eq(user_pin_failures.userId, userId))
-    .limit(1);
-
-  let newCount = 1;
-
-  if (existing.length === 0 || now.getTime() >= existing[0].resetAt.getTime()) {
-    newCount = 1;
-    await db
-      .insert(user_pin_failures)
-      .values({
-        userId,
-        failureCount: 1,
-        resetAt,
-      })
-      .onConflictDoUpdate({
-        target: user_pin_failures.userId,
-        set: {
-          failureCount: 1,
-          resetAt,
-        },
-      });
-  } else {
-    newCount = existing[0].failureCount + 1;
-    await db
-      .update(user_pin_failures)
-      .set({
-        failureCount: sql`${user_pin_failures.failureCount} + 1`,
-      })
-      .where(eq(user_pin_failures.userId, userId));
-  }
-
-  const hitLimit = newCount >= GLOBAL_PIN_FAILURE_LIMIT;
-  if (hitLimit) {
-    await createItemReport({
-      itemId: dealId,
-      reporterId: userId,
-      reason: "Security Alert: Brute Force",
-      description: `User ${userId} has exceeded the global PIN attempt limit (15 failed attempts across deals) and is locked for 1 hour.`,
-    }).catch(() => logFailure("pin.alert"));
-  }
-
-  return { count: newCount, hitLimit };
-}
-
-
-

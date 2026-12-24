@@ -45,10 +45,8 @@ import {
   updateItemReportStatus,
   revokeSession,
   getDealRawById,
-  updateDealPinData,
+  confirmDealPin,
   revealDealPin,
-  incrementPinAttempts,
-  lockDealPin,
   setDealUtr,
   isDuplicateUtr,
   setDealDisputed,
@@ -65,13 +63,11 @@ import {
   getAllDealEventsAdmin,
   recomputeAllUserTrustScores,
   getSuggestedPrice,
-  checkGlobalPinLimit,
-  recordGlobalPinFailure,
   getCompletedDealsCountBySellerId,
   cancelDealAtomically,
   getItemReportByUserAndItem,
 } from "./db";
-import { generatePin, verifyPin, generateDealTag } from "./pin";
+import { generatePin, generateDealTag } from "./pin";
 import { canCompleteDeal } from "../shared/dealLifecycle";
 import { ownedPhoto } from "./media";
 import { checkTextModeration } from "./moderation";
@@ -733,64 +729,7 @@ export const appRouter = router({
         })
       )
       .mutation(async ({ ctx, input }) => {
-        const deal = await getDealRawById(input.dealId);
-        if (!deal)
-          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
-        if (ctx.user.id !== deal.sellerId) {
-          throw new PublicError({
-            code: "FORBIDDEN",
-            message: "Only the seller can confirm with PIN",
-          });
-        }
-        if (!canCompleteDeal(deal)) {
-          throw new PublicError({
-            code: "BAD_REQUEST",
-            message: "PIN entry requires a confirmed delivery on an active deal.",
-          });
-        }
-        if (deal.pinLockedAt) {
-          throw new PublicError({
-            code: "BAD_REQUEST",
-            message: "PIN entry is locked due to too many failed attempts. Please raise a dispute to unlock.",
-          });
-        }
-        if (!deal.pinHash) {
-          throw new PublicError({
-            code: "INTERNAL_SERVER_ERROR",
-            message: "PIN hash is missing for this deal",
-          });
-        }
-
-        // Global sliding window PIN limit check (persisted in DB)
-        const isGlobalLocked = await checkGlobalPinLimit(ctx.user.id);
-        if (isGlobalLocked) {
-          throw new PublicError({
-            code: "TOO_MANY_REQUESTS",
-            message: "Global PIN limit exceeded. Your account is temporarily locked from confirming deals.",
-          });
-        }
-
-        const isValid = await verifyPin(input.pin, deal.pinHash);
-        if (!isValid) {
-          // Record global failure in database
-          await recordGlobalPinFailure(ctx.user.id, deal.itemId);
-
-          const newAttempts = deal.pinAttempts + 1;
-          await incrementPinAttempts(input.dealId);
-          if (newAttempts >= 3) {
-            await lockDealPin(input.dealId);
-            throw new PublicError({
-              code: "BAD_REQUEST",
-              message: "PIN is now locked after 3 failed attempts. Raise a dispute to reset.",
-            });
-          }
-          throw new PublicError({
-            code: "BAD_REQUEST",
-            message: `Incorrect PIN. ${3 - newAttempts} attempt(s) remaining.`,
-          });
-        }
-
-        await completeDealAtomically(input.dealId, ctx.user.id, deal.status, deal.pinHash);
+        await confirmDealPin(input.dealId, ctx.user.id, input.pin);
         return { success: true };
       }),
 
@@ -854,14 +793,6 @@ export const appRouter = router({
         }
         // Set status to DISPUTED
         await setDealDisputed(input.dealId, ctx.user.id, deal.status);
-        // Regenerate PIN (invalidates old one, resets attempts)
-        const newPin = await generatePin();
-        await updateDealPinData(input.dealId, {
-          pinHash: newPin.hash,
-          pinEncrypted: newPin.encrypted,
-          pinAttempts: 0,
-          pinLockedAt: null,
-        });
         return { success: true };
       }),
   }),
