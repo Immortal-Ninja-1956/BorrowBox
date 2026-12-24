@@ -46,7 +46,8 @@ export default function EditPost() {
       amount: formData.amount,
       category: formData.category,
       condition: formData.condition,
-      imageUrl: formData.imageUrl,
+      mediaId: formData.mediaId,
+      imageUrl: formData.mediaId ? undefined : formData.imageUrl,
     });
   };
 

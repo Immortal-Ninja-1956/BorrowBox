@@ -1,3 +1,4 @@
+import { holdPhoto, holdReviewPhoto } from "./media";
 import { PublicError, logFailure } from "./_core/errors";
 import { eq, desc, and, or, sql, like, ilike, asc, lt, ne, inArray, isNull, gte, lte } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -227,16 +228,19 @@ export async function createItem(data: {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
   const formattedAmount = parseCurrencyAmount(data.amount);
-  const result = await db.insert(items).values({
-    sellerId: data.sellerId,
-    title: data.title,
-    description: data.description,
-    amount: formattedAmount as any,
-    imageUrl: data.imageUrl,
-    category: data.category,
-    condition: data.condition as any,
-  }).returning({ insertId: items.id });
-  return result[0].insertId;
+  return db.transaction(async tx => {
+    if (data.imageUrl) await holdPhoto(tx, data.sellerId, data.imageUrl);
+    const result = await tx.insert(items).values({
+      sellerId: data.sellerId,
+      title: data.title,
+      description: data.description,
+      amount: formattedAmount as any,
+      imageUrl: data.imageUrl,
+      category: data.category,
+      condition: data.condition as any,
+    }).returning({ insertId: items.id });
+    return result[0].insertId;
+  });
 }
 
 export async function getItemById(itemId: number, includeDeleted = false) {
@@ -341,7 +345,7 @@ export async function getPagedItems(options: {
 }
 
 export async function updateItem(
-  itemId: number,
+  itemId: number, owner: number,
   data: {
     title?: string;
     description?: string;
@@ -361,7 +365,14 @@ export async function updateItem(
   if (data.category !== undefined) updateData.category = data.category;
   if (data.condition !== undefined) updateData.condition = data.condition;
   if (Object.keys(updateData).length === 0) return;
-  return await db.update(items).set(updateData).where(eq(items.id, itemId));
+  return db.transaction(async tx => {
+    const [item] = await tx.select().from(items).where(and(
+      eq(items.id, itemId), eq(items.sellerId, owner), isNull(items.deletedAt),
+    )).for("update");
+    if (!item || item.status !== "OPEN") conflict("Listing is no longer editable.");
+    if (data.imageUrl && data.imageUrl !== item.imageUrl) await holdPhoto(tx, owner, data.imageUrl);
+    await tx.update(items).set(updateData).where(eq(items.id, itemId));
+  });
 }
 
 export async function deleteItem(itemId: number) {
@@ -1117,11 +1128,11 @@ export async function getAdminActions(limit = 100) {
 export async function createItemRejection(data: InsertItemRejection) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-  const [result] = await db
-    .insert(item_rejections)
-    .values(data)
-    .returning({ insertId: item_rejections.id });
-  return result.insertId;
+  return db.transaction(async tx => {
+    if (data.imageUrl) await holdPhoto(tx, data.userId, data.imageUrl, true);
+    const [result] = await tx.insert(item_rejections).values(data).returning({ insertId: item_rejections.id });
+    return result.insertId;
+  });
 }
 
 export async function getAllItemRejectionsAdmin() {
@@ -1158,10 +1169,11 @@ export async function updateItemRejectionStatus(
 ) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-  return await db
-    .update(item_rejections)
-    .set({ status })
-    .where(eq(item_rejections.id, rejectionId));
+  return db.transaction(async tx => {
+    const [row] = await tx.select().from(item_rejections).where(eq(item_rejections.id, rejectionId)).for("update");
+    if (status === "PENDING" && row?.imageUrl) await holdReviewPhoto(tx, row.userId, row.imageUrl);
+    await tx.update(item_rejections).set({ status }).where(eq(item_rejections.id, rejectionId));
+  });
 }
 
 export async function approveRejectionAndCreateItem(rejectionId: number, adminId: number) {
@@ -1173,11 +1185,12 @@ export async function approveRejectionAndCreateItem(rejectionId: number, adminId
       .select()
       .from(item_rejections)
       .where(eq(item_rejections.id, rejectionId))
-      .limit(1);
+      .for("update");
 
     if (!rejection) throw new Error("Rejection record not found");
     if (rejection.status === "APPROVED") throw new Error("Rejection already approved");
 
+    if (rejection.imageUrl) await holdReviewPhoto(tx, rejection.userId, rejection.imageUrl);
     const itemAmount = rejection.amount ? parseCurrencyAmount(rejection.amount) : "0.00";
 
     // 1. Create item in marketplace with original seller data

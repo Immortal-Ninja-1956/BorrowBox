@@ -1,5 +1,7 @@
-import { logFailure, apiError } from "./errors";
 import "dotenv/config";
+import { cleanPhotos } from "../media";
+import { removePhoto } from "../storage";
+import { logFailure, apiError } from "./errors";
 import express from "express";
 import path from "path";
 import { createServer } from "http";
@@ -185,6 +187,8 @@ async function startServer() {
   const cleanupInterval = setInterval(async () => {
     try {
       await runDistributedGuardedCleanupJob();
+      const db = await getDb();
+      if (db) await cleanPhotos(db, removePhoto);
     } catch (err) {
       logFailure("Distributed Scheduler");
     }

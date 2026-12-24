@@ -250,3 +250,18 @@ export const user_pin_failures = pgTable("user_pin_failures", {
 
 export type UserPinFailure = typeof user_pin_failures.$inferSelect;
 export type InsertUserPinFailure = typeof user_pin_failures.$inferInsert;
+
+// Only this registry authorizes new listing photos. No ownership is inferred from legacy URLs.
+export const mediaAssets = pgTable("media_assets", {
+  id: varchar("id", { length: 36 }).primaryKey(),
+  ownerId: integer("ownerId").references(() => users.id, { onDelete: "set null" }),
+  storage: text("storage").notNull(),
+  url: text("url").unique(),
+  approved: integer("approved").notNull(),
+  reason: text("reason"),
+  confidenceScores: text("confidenceScores"),
+  unusedSince: timestamp("unusedSince", { withTimezone: true }).defaultNow(),
+  deleting: integer("deleting").default(0).notNull(),
+}, table => [index("media_cleanup_idx").on(table.unusedSince)]);
+
+export type MediaAsset = typeof mediaAssets.$inferSelect;

@@ -12,6 +12,7 @@ import { z } from "zod";
 
 import crypto from "crypto";
 import {
+  getDb,
   createUser,
   getUserByEmail,
   getUserById,
@@ -77,13 +78,18 @@ import {
 } from "./db";
 import { generatePin, verifyPin, generateDealTag } from "./pin";
 import { canCompleteDeal } from "../shared/dealLifecycle";
-import { checkImageSafety } from "./vision";
+import { ownedPhoto } from "./media";
 import { checkTextModeration } from "./moderation";
 import { isValidCurrencyFormat } from "../shared/currency";
-// Custom auth logic removed, moved to Supabase
 
-
-
+async function listingPhoto(owner: number, input: { imageUrl?: string; mediaId?: string }, current?: string | null) {
+  // An unchanged legacy URL stays on its original listing. It cannot be
+  // carried into a new listing or a separate moderation record.
+  if (!input.mediaId && (!input.imageUrl || input.imageUrl === current)) return null;
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  return ownedPhoto(db, owner, input.imageUrl ?? "", input.mediaId);
+}
 
 export const appRouter = router({
   system: systemRouter,
@@ -337,7 +343,8 @@ export const appRouter = router({
             .string()
             .min(1)
             .refine(val => isValidCurrencyFormat(val), "Price must be a valid positive currency amount up to 2 decimal places (e.g. 150 or 150.50)"),
-          imageUrl: z.string().optional(),
+          imageUrl: z.string().max(2048).optional(),
+          mediaId: z.uuid().optional(),
           category: z.string().optional(),
           condition: z
             .enum(["New", "Like New", "Good", "Fair"])
@@ -345,6 +352,7 @@ export const appRouter = router({
         })
       )
       .mutation(async ({ ctx, input }) => {
+        const photo = await listingPhoto(ctx.user.id, input);
         const textCheck = checkTextModeration(input.title, input.description);
         if (!textCheck.safe) {
           try {
@@ -353,7 +361,7 @@ export const appRouter = router({
               title: input.title,
               description: input.description,
               amount: input.amount,
-              imageUrl: input.imageUrl,
+              imageUrl: photo?.url ?? input.imageUrl,
               category: input.category,
               condition: input.condition,
               reason: textCheck.reason || "Your listing was flagged for restricted content. Please review your title and description.",
@@ -369,30 +377,27 @@ export const appRouter = router({
           });
         }
 
-        if (input.imageUrl) {
-          const safety = await checkImageSafety(input.imageUrl);
-          if (!safety.safe) {
-            try {
-              await createItemRejection({
-                userId: ctx.user.id,
-                title: input.title,
-                description: input.description,
-                amount: input.amount,
-                imageUrl: input.imageUrl,
-                category: input.category,
-                condition: input.condition,
-                reason: safety.reason || "Image moderation flagged restricted content",
-                confidenceScores: JSON.stringify(safety.confidenceScores || { type: "IMAGE_SAFETY" }),
-                status: "PENDING",
-              });
-            } catch (rejectionErr) {
-              logFailure("ItemRejection");
-            }
-            throw new PublicError({
-              code: "BAD_REQUEST",
-              message: safety.reason || "That photo didn't pass our check. Please use a clear, real photo of the item you're selling.",
+        if (photo && !photo.approved) {
+          try {
+            await createItemRejection({
+              userId: ctx.user.id,
+              title: input.title,
+              description: input.description,
+              amount: input.amount,
+              imageUrl: photo?.url ?? input.imageUrl,
+              category: input.category,
+              condition: input.condition,
+              reason: photo.reason || "Image moderation flagged restricted content",
+              confidenceScores: photo.confidenceScores,
+              status: "PENDING",
             });
+          } catch (rejectionErr) {
+            logFailure("ItemRejection");
           }
+          throw new PublicError({
+            code: "BAD_REQUEST",
+            message: photo.reason || "That photo didn't pass our check. Please use a clear, real photo of the item you're selling.",
+          });
         }
 
         if (!ctx.user.whatsappVerified) {
@@ -410,7 +415,7 @@ export const appRouter = router({
           title: input.title,
           description: input.description,
           amount: input.amount,
-          imageUrl: input.imageUrl,
+          imageUrl: photo?.url ?? input.imageUrl,
           category: input.category,
           condition: input.condition,
         });
@@ -480,7 +485,8 @@ export const appRouter = router({
             .string()
             .optional()
             .refine(val => val === undefined || isValidCurrencyFormat(val), "Price must be a valid positive currency amount up to 2 decimal places (e.g. 150 or 150.50)"),
-          imageUrl: z.string().optional(),
+          imageUrl: z.string().max(2048).optional(),
+          mediaId: z.uuid().optional(),
           category: z.string().optional(),
           condition: z
             .enum(["New", "Like New", "Good", "Fair"])
@@ -498,6 +504,7 @@ export const appRouter = router({
         const finalCategory = input.category !== undefined ? input.category : item.category;
         const finalCondition = input.condition !== undefined ? input.condition : item.condition;
 
+        const photo = await listingPhoto(ctx.user.id, input, item.imageUrl);
         const textCheck = checkTextModeration(finalTitle, finalDescription);
         if (!textCheck.safe) {
           try {
@@ -506,7 +513,7 @@ export const appRouter = router({
               title: finalTitle,
               description: finalDescription,
               amount: finalAmount,
-              imageUrl: input.imageUrl || item.imageUrl,
+              imageUrl: photo?.url,
               category: finalCategory,
               condition: finalCondition,
               reason: textCheck.reason || "Your listing was flagged for restricted content. Please review your title and description.",
@@ -522,30 +529,27 @@ export const appRouter = router({
           });
         }
 
-        if (input.imageUrl) {
-          const safety = await checkImageSafety(input.imageUrl);
-          if (!safety.safe) {
-            try {
-              await createItemRejection({
-                userId: ctx.user.id,
-                title: finalTitle,
-                description: finalDescription,
-                amount: finalAmount,
-                imageUrl: input.imageUrl,
-                category: finalCategory,
-                condition: finalCondition,
-                reason: safety.reason || "Image moderation flagged restricted content",
-                confidenceScores: JSON.stringify(safety.confidenceScores || { type: "IMAGE_SAFETY" }),
-                status: "PENDING",
-              });
-            } catch (rejectionErr) {
-              logFailure("ItemRejection");
-            }
-            throw new PublicError({
-              code: "BAD_REQUEST",
-              message: safety.reason || "That photo didn't pass our check. Please use a clear, real photo of the item you're selling.",
+        if (photo && !photo.approved) {
+          try {
+            await createItemRejection({
+              userId: ctx.user.id,
+              title: finalTitle,
+              description: finalDescription,
+              amount: finalAmount,
+              imageUrl: photo?.url ?? input.imageUrl,
+              category: finalCategory,
+              condition: finalCondition,
+              reason: photo.reason || "Image moderation flagged restricted content",
+              confidenceScores: photo.confidenceScores,
+              status: "PENDING",
             });
+          } catch (rejectionErr) {
+            logFailure("ItemRejection");
           }
+          throw new PublicError({
+            code: "BAD_REQUEST",
+            message: photo.reason || "That photo didn't pass our check. Please use a clear, real photo of the item you're selling.",
+          });
         }
 
         if (item.status !== "OPEN") {
@@ -554,11 +558,11 @@ export const appRouter = router({
             message: "This listing is no longer editable since it's already been sold or completed.",
           });
         }
-        await updateItem(input.id, {
+        await updateItem(input.id, ctx.user.id, {
           title: input.title,
           description: input.description,
           amount: input.amount,
-          imageUrl: input.imageUrl,
+          imageUrl: photo?.url ?? input.imageUrl,
           category: input.category,
           condition: input.condition,
         });

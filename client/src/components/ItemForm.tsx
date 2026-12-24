@@ -72,6 +72,7 @@ export interface ItemFormData {
   category: string;
   condition?: "New" | "Like New" | "Good" | "Fair";
   imageUrl?: string;
+  mediaId?: string;
 }
 
 interface ItemFormProps {
@@ -188,6 +189,7 @@ export default function ItemForm({
     if (step < 3) return changeStep(step + 1);
 
     let imageUrl = data.imageUrl;
+    let mediaId = data.mediaId;
     if (file) {
       setUploading(true);
       setErrors({});
@@ -200,9 +202,10 @@ export default function ItemForm({
           body,
         });
         const uploaded = await result.json();
-        if (scope !== sessions.snapshot() || !result.ok || !uploaded.imageUrl) throw new Error("Upload failed");
+        if (scope !== sessions.snapshot() || !result.ok || !uploaded.imageUrl || !uploaded.mediaId) throw new Error("Upload failed");
         imageUrl = uploaded.imageUrl;
-        update({ imageUrl });
+        mediaId = uploaded.mediaId;
+        update({ imageUrl, mediaId });
         setFile(undefined);
       } catch {
         setErrors({
@@ -220,6 +223,7 @@ export default function ItemForm({
       amount: data.amount.trim(),
       description: data.description.trim(),
       imageUrl,
+      mediaId,
     });
   }
 
@@ -441,7 +445,7 @@ export default function ItemForm({
                       variant="ghost"
                       onClick={() => {
                         setFile(undefined);
-                        update({ imageUrl: "" });
+                        update({ imageUrl: "", mediaId: undefined });
                         setErrors(prev => ({ ...prev, photo: "" }));
                       }}
                     >

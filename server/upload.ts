@@ -3,17 +3,12 @@ import { logFailure } from "./_core/errors";
 import { Router } from "express";
 import multer from "multer";
 import path from "path";
-import fs from "fs";
-import { nanoid } from "nanoid";
-import { uploadFile, isCloudinaryConfigured } from "./storage";
+import { uploadFile, storageName } from "./storage";
+import { checkImageSafety } from "./vision";
+import { registerPhoto } from "./media";
+import { getDb } from "./db";
 import { authenticateRequest } from "./_core/auth";
 import { uploadLimiter } from "./_core/limiter";
-
-// Ensure uploads directory exists (fallback for local development)
-const uploadsDir = path.join(process.cwd(), "uploads");
-if (!fs.existsSync(uploadsDir)) {
-  fs.mkdirSync(uploadsDir, { recursive: true });
-}
 
 const MAX_FILE = 5 * 1024 * 1024;
 const MAX_REQUEST = MAX_FILE + 64 * 1024;
@@ -154,13 +149,15 @@ uploadRouter.post(
           res.status(400).json({ error: "Choose a valid still JPG, PNG, GIF or WebP photo." });
           return;
         }
-        const filename = nanoid(24) + ".webp";
-        if (isCloudinaryConfigured()) {
-          res.json({ imageUrl: await uploadFile(bytes, filename) });
-        } else {
-          await fs.promises.writeFile(path.join(uploadsDir, filename), bytes, { flag: "wx" });
-          res.json({ imageUrl: "/uploads/" + filename });
+        const result = await checkImageSafety(bytes);
+        if (result.unavailable) {
+          res.status(503).json({ error: "Photo checking is temporarily unavailable.", requestId: logFailure("upload.moderation", 503) });
+          return;
         }
+        const db = await getDb();
+        if (!db) throw new Error("Database unavailable");
+        const photo = await registerPhoto(db, res.locals.owner, storageName(), result, id => uploadFile(bytes, id));
+        res.json(photo);
       } catch {
         res.status(500).json({ error: "Failed to upload image", requestId: logFailure("upload.storage") });
       } finally {

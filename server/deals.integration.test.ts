@@ -1,3 +1,4 @@
+import { cleanPhotos, registerPhoto } from "./media";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -131,10 +132,166 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     }
   });
 
+  it("rejects unknown photo references before moderation or recording review", async () => {
+    const { sell, buy, itemId, buyer, seller } = await fixture();
+    const vision = vi.spyOn(await import("./vision"), "checkImageSafety").mockResolvedValue({ safe: true });
+    const network = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected request"));
+    const files = vi.spyOn((await import("node:fs")).promises, "readFile");
+    try {
+      for (const imageUrl of ["https://example.invalid/photo.png", "/uploads/unregistered.webp", "missing"]) {
+        await expect(buy.items.create({ title: "Calculus Book", amount: "15", imageUrl })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+        await expect(sell.items.update({ id: itemId, imageUrl })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      }
+      expect(vision).not.toHaveBeenCalled();
+      expect(network).not.toHaveBeenCalled();
+      expect(files).not.toHaveBeenCalled();
+      expect(await sql`SELECT id FROM item_rejections WHERE "userId" IN (${seller.id},${buyer.id})`).toHaveLength(0);
+    } finally {
+      files.mockRestore();
+      network.mockRestore();
+      vision.mockRestore();
+    }
+  });
+
+  async function photo(owner: number, safe = true) {
+    return registerPhoto(drizzle(sql), owner, "local", { safe, reason: safe ? undefined : "Please choose another photo" },
+      async id => "/uploads/bb_" + id + ".webp");
+  }
+
+  it("binds new media to its uploader, preserves unchanged legacy images and prevents transfer", async () => {
+    const { sell, buy, itemId, seller, buyer, item } = await fixture();
+    const legacy = "https://example.invalid/legacy.jpg";
+    await sql`UPDATE items SET "imageUrl"=${legacy} WHERE id=${itemId}`;
+    await sell.items.update({id:itemId, title:"Updated book", imageUrl:legacy});
+    expect((await item()).imageUrl).toBe(legacy);
+    await expect(buy.items.create({title:"Book", amount:"5", imageUrl:legacy})).rejects.toMatchObject({code:"BAD_REQUEST"});
+    const own = await photo(seller.id);
+    const other = await photo(buyer.id);
+    await expect(sell.items.update({id:itemId, imageUrl:other.imageUrl})).rejects.toMatchObject({code:"BAD_REQUEST"});
+    await expect(buy.items.create({title:"Book", amount:"5", imageUrl:own.imageUrl})).rejects.toMatchObject({code:"BAD_REQUEST"});
+    await expect(sell.items.update({id:itemId, mediaId:other.mediaId})).rejects.toMatchObject({code:"BAD_REQUEST"});
+    await expect(sell.items.update({id:itemId, mediaId:own.mediaId, imageUrl:legacy})).rejects.toMatchObject({code:"BAD_REQUEST"});
+    await sell.items.update({id:itemId, mediaId:own.mediaId});
+    expect((await item()).imageUrl).toBe(own.imageUrl);
+    const created = await buy.items.create({title:"Book", amount:"5", mediaId:other.mediaId});
+    expect((await buy.items.getById({id:created.itemId}))?.imageUrl).toBe(other.imageUrl);
+  });
+
+  it("retains rejected media during review and protects approved listings", async () => {
+    const { buy, third, buyer } = await fixture();
+    const rejected = await photo(buyer.id, false);
+    await expect(buy.items.create({title:"Book", amount:"5", imageUrl:rejected.imageUrl})).rejects.toMatchObject({code:"BAD_REQUEST"});
+    const [record] = await sql`SELECT * FROM item_rejections WHERE "userId"=${buyer.id}`;
+    expect(record.imageUrl).toBe(rejected.imageUrl);
+    expect(await sql`SELECT id FROM items WHERE "imageUrl"=${rejected.imageUrl}`).toHaveLength(0);
+    const remove = vi.fn();
+    await cleanPhotos(drizzle(sql), remove);
+    const approved = await third.admin.approveRejection({rejectionId:record.id});
+    expect((await buy.items.getById({id:approved.itemId}))?.imageUrl).toBe(rejected.imageUrl);
+    await cleanPhotos(drizzle(sql), remove);
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("waits 24 hours after replacement, abandonment and dismissal and never removes a live photo", async () => {
+    const { sell, seller, itemId, third } = await fixture();
+    const first = await photo(seller.id);
+    const next = await photo(seller.id);
+    const abandoned = await photo(seller.id);
+    const rejected = await photo(seller.id, false);
+    await sell.items.update({id:itemId, imageUrl:first.imageUrl});
+    await sell.items.update({id:itemId, imageUrl:next.imageUrl});
+    await expect(sell.items.update({id:itemId, imageUrl:rejected.imageUrl})).rejects.toMatchObject({code:"BAD_REQUEST"});
+    const [record] = await sql`SELECT * FROM item_rejections WHERE "userId"=${seller.id}`;
+    await third.admin.updateRejectionStatus({rejectionId:record.id,status:"DISMISSED"});
+    const remove = vi.fn();
+    await cleanPhotos(drizzle(sql), remove);
+    expect(remove).not.toHaveBeenCalled();
+    await sql`UPDATE media_assets SET "unusedSince"=now()-interval '25 hours' WHERE "ownerId"=${seller.id}`;
+    await Promise.all([cleanPhotos(drizzle(sql), remove), cleanPhotos(drizzle(sql), remove)]);
+    expect(remove.mock.calls.map(([row])=>row.id).sort()).toEqual([first.mediaId, abandoned.mediaId, rejected.mediaId].sort());
+    expect(await sql`SELECT id FROM media_assets WHERE "ownerId"=${seller.id}`).toEqual([{id:next.mediaId}]);
+  });
+
+  it("tracks partial uploads and prevents reuse during failed deletion and retry", async () => {
+    const { buy, buyer } = await fixture();
+    await expect(registerPhoto(drizzle(sql), buyer.id, "local", {safe:true}, async () => {
+      throw new Error("storage offline");
+    })).rejects.toThrow();
+    const abandoned = await photo(buyer.id);
+    const age = () => sql`UPDATE media_assets SET "unusedSince"=now()-interval '25 hours' WHERE "ownerId"=${buyer.id}`;
+    await age();
+    await cleanPhotos(drizzle(sql), async () => { throw new Error("unavailable"); });
+    const rows = await sql`SELECT deleting FROM media_assets WHERE "ownerId"=${buyer.id}`;
+    expect(rows).toHaveLength(2);
+    expect(rows.every(row => row.deleting === 1)).toBe(true);
+    await expect(buy.items.create({title:"Book", amount:"5", imageUrl:abandoned.imageUrl})).rejects.toMatchObject({code:"BAD_REQUEST"});
+    await age();
+    const remove = vi.fn();
+    await cleanPhotos(drizzle(sql), remove);
+    expect(remove).toHaveBeenCalledTimes(2);
+  });
+
+  it("takes a multipart upload through persistence, listing attachment, removal and cleanup", async () => {
+    const { buy, buyer } = await fixture();
+    const { default: express } = await import("express");
+    const { default: sharp } = await import("sharp");
+    const { mkdtemp, readFile, rmdir } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = await mkdtemp(join(tmpdir(), "bb-photo-"));
+    const auth = vi.spyOn(await import("./_core/auth"), "authenticateRequest").mockResolvedValue(buyer as never);
+    const vision = vi.spyOn(await import("./vision"), "checkImageSafety").mockResolvedValue({safe:true});
+    // Isolate this test's storage even on a developer machine with cloud settings.
+    const cloudUrl = process.env.CLOUDINARY_URL;
+    const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
+    process.env.CLOUDINARY_URL = "";
+    process.env.CLOUDINARY_CLOUD_NAME = "";
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(dir);
+    const store = await import("./storage");
+    cwd.mockRestore();
+
+    const { uploadRouter } = await import("./upload");
+    const app = express().use(uploadRouter);
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise<void>(resolve => server.once("listening", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Loopback address required");
+      const file = await sharp({create:{width:8,height:8,channels:3,background:"blue"}}).png().toBuffer();
+      const form = new FormData();
+      form.append("image", new Blob([new Uint8Array(file)], {type:"image/png"}), "book.png");
+      const res = await fetch("http://127.0.0.1:" + address.port + "/api/upload", {method:"POST", body:form});
+      expect(res.status).toBe(200);
+      const {mediaId, imageUrl} = await res.json();
+      expect(imageUrl).toBe("/uploads/bb_" + mediaId + ".webp");
+      const filename = join(dir, imageUrl);
+      expect(await readFile(filename)).toEqual(vision.mock.calls[0][0]);
+      const {itemId} = await buy.items.create({title:"Book", amount:"5", mediaId});
+      expect((await buy.items.getById({id:itemId}))?.imageUrl).toBe(imageUrl);
+      await buy.items.update({id:itemId, imageUrl:""});
+      await cleanPhotos(drizzle(sql), store.removePhoto);
+      await sql`UPDATE media_assets SET "unusedSince"=now()-interval '25 hours' WHERE id=${mediaId}`;
+      await cleanPhotos(drizzle(sql), store.removePhoto);
+      await expect(readFile(filename)).rejects.toMatchObject({code:"ENOENT"});
+      await rmdir(join(dir, "uploads"));
+      await rmdir(dir);
+    } finally {
+      server.close();
+      if (cloudUrl === undefined) delete process.env.CLOUDINARY_URL;
+      else process.env.CLOUDINARY_URL = cloudUrl;
+      if (cloudName === undefined) delete process.env.CLOUDINARY_CLOUD_NAME;
+      else process.env.CLOUDINARY_CLOUD_NAME = cloudName;
+
+      auth.mockRestore();
+      vision.mockRestore();
+    }
+  }, 15000);
+
   it("migrates a fresh database and can re-run migrations", async () => {
     await migrate(drizzle(sql), migrations);
     const tables = await sql`SELECT table_name FROM information_schema.tables WHERE table_schema='public'`;
-    expect(tables).toHaveLength(12);
+    expect(tables).toHaveLength(13);
+    expect(tables.map(t => t.table_name)).toContain("media_assets");
     const [columns] = await sql`SELECT count(*)::int AS n FROM information_schema.columns
       WHERE table_name='users' AND column_name IN ('whatsappOtp','emailOtp')
       AND character_maximum_length=64`;
@@ -173,6 +330,12 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
       // Only the disposable fixture is reconciled here.
       await old`UPDATE deals SET status='CANCELLED' WHERE id=3`;
       await installIndex();
+      await old`UPDATE items SET "imageUrl"='legacy.jpg' WHERE id=1`;
+      await old.begin(async tx => {
+        for (const statement of updates[2].sql) await tx.unsafe(statement);
+      });
+      expect((await old`SELECT "imageUrl" FROM items WHERE id=1`)[0].imageUrl).toBe("legacy.jpg");
+      expect(await old`SELECT id FROM media_assets`).toHaveLength(0);
       await expect(old`UPDATE deals SET status='PAID' WHERE id=3`).rejects.toMatchObject({ code: "23505" });
       expect(await old`SELECT id FROM deals`).toHaveLength(3);
     } finally {

@@ -1,3 +1,4 @@
+import { checkImageSafety } from "./vision";
 import express from "express";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -7,6 +8,12 @@ import { uploadRouter } from "./upload";
 import { authenticateRequest } from "./_core/auth";
 import { uploadFile } from "./storage";
 
+vi.mock("./vision", () => ({ checkImageSafety: vi.fn() }));
+vi.mock("./db", () => ({ getDb: () => ({}) }));
+vi.mock("./media", () => ({
+  registerPhoto: async (_db: unknown, _owner: number, _store: string, _result: unknown, save: (id:string) => Promise<string>) =>
+    ({ imageUrl: await save("test") }),
+}));
 vi.mock("./_core/auth", () => ({ authenticateRequest: vi.fn() }));
 vi.mock("./storage", async importOriginal => ({
   ...await importOriginal<typeof import("./storage")>(),
@@ -28,6 +35,7 @@ beforeAll(async () => {
 afterAll(() => server.close());
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(checkImageSafety).mockResolvedValue({safe:true});
   vi.mocked(authenticateRequest).mockResolvedValue({ id: 17 } as never);
   vi.mocked(uploadFile).mockResolvedValue("https://example.invalid/image.webp");
 });
@@ -48,6 +56,7 @@ describe("multipart endpoint", () => {
   it("accepts a decodable image and stores normalized pixels", async () => {
     expect((await post(png)).status).toBe(200);
     const [bytes] = vi.mocked(uploadFile).mock.calls[0];
+    expect(checkImageSafety).toHaveBeenCalledWith(bytes);
     expect((await sharp(bytes).metadata()).format).toBe("webp");
   });
   it("keeps file and multipart limits distinct", async () => {
@@ -79,6 +88,11 @@ describe("multipart endpoint", () => {
     expect((await sharp(animated).metadata()).pages).toBe(2);
     expect((await post(animated, "image.gif", "image/gif")).status).toBe(400);
     expect(uploadFile).toHaveBeenCalledTimes(3);
+  });
+  it("fails closed when moderation is unavailable", async () => {
+    vi.mocked(checkImageSafety).mockResolvedValueOnce({safe:false, unavailable:true});
+    expect((await post(png)).status).toBe(503);
+    expect(uploadFile).not.toHaveBeenCalled();
   });
   it("hides provider errors and correlates logs", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
