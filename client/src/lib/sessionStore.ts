@@ -3,6 +3,16 @@ import type { Session } from "@supabase/supabase-js";
 
 type Identity = Pick<Session, "access_token"> & { user: Pick<Session["user"], "id" | "email"> };
 
+// Used only for client-side cache partitioning. The server verifies all claims.
+export function browserSessionId(token?: string): string | undefined {
+  if (!token) return;
+  try {
+    const payload = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const id = JSON.parse(atob(payload)).session_id;
+    if (typeof id === "string") return id;
+  } catch { /* Invalid tokens are rejected on the server. */ }
+}
+
 function createScope(generation: number, session: Identity | null) {
   const controller = new AbortController();
   const queryClient = new QueryClient({
@@ -10,12 +20,14 @@ function createScope(generation: number, session: Identity | null) {
   });
   let token = session?.access_token;
   return {
-    generation, queryClient,
+    generation, queryClient, sessionId: browserSessionId(token),
+    departingToken: () => token,
     id: session?.user.id, email: session?.user.email?.toLowerCase(),
     rotate(next: string | undefined) { token = next; },
     async fetch(input: RequestInfo | URL, init?: RequestInit) {
       const signals = [controller.signal];
       if (init?.signal) signals.push(init.signal);
+      if (String(input).includes("/api/trpc/auth.me")) signals.push(AbortSignal.timeout(15000));
       const signal = AbortSignal.any(signals);
       signal.throwIfAborted();
       const headers = new Headers(init?.headers);
@@ -47,8 +59,9 @@ export function createSessionStore() {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    change(session: Identity | null) {
-      if (current && current.id === session?.user.id &&
+    change(session: Identity | null, force = false) {
+      if (!force && current && current.sessionId === browserSessionId(session?.access_token) &&
+          current.id === session?.user.id &&
           current.email === session?.user.email?.toLowerCase()) {
         current.rotate(session?.access_token);
         return;

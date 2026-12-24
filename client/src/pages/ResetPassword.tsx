@@ -2,6 +2,8 @@ import { AuthCard, PasswordField } from "@/components/AuthCard";
 import { Button } from "@/components/ui/button";
 
 import { useLocation } from "wouter";
+import { endSession } from "@/lib/sessionLifecycle";
+import { sessions } from "@/lib/sessionStore";
 import { supabase } from "@/lib/supabase";
 import { ArrowLeft, KeyRound, CheckCircle, Loader2 } from "lucide-react";
 import { useState, useEffect } from "react";
@@ -84,6 +86,7 @@ export default function ResetPassword() {
     }
 
     setIsLoading(true);
+    const scope = sessions.snapshot();
     const { error } = await supabase.auth.updateUser({
       password: passwords.password,
     });
@@ -95,7 +98,7 @@ export default function ResetPassword() {
       setResetSuccess(true);
       toast.success("Password reset successfully!");
       // Sign out so they can log in fresh with the new password
-      await supabase.auth.signOut();
+      if (scope) await endSession(scope, "reset");
     }
   };
 

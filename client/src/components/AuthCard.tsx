@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -78,7 +78,14 @@ export function PasswordField({
 
 export function AccountAccess({ register = false }: { register?: boolean }) {
   const [, setLocation] = useLocation();
-  const { refresh } = useAuth();
+  const { isAuthenticated } = useAuth();
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const target = sessionStorage.getItem("redirect_after_login");
+    sessionStorage.removeItem("redirect_after_login");
+    toast.success(register ? "Account created" : "Signed in");
+    setLocation(target && /^\/(?![\/\\])/.test(target) ? target : "/marketplace", { replace: true });
+  }, [isAuthenticated, register, setLocation]);
   const [busy, setBusy] = useState<"email" | "google" | null>(null);
   const [problem, setProblem] = useState("");
   const action = register ? "Create account" : "Sign in";
@@ -91,23 +98,16 @@ export function AccountAccess({ register = false }: { register?: boolean }) {
     setBusy("google");
     setProblem("");
     try {
-      const target =
-        sessionStorage.getItem("redirect_after_login") || "/marketplace";
       const { error } = await supabase.auth.signInWithOAuth({
         provider: "google",
         options: {
-          redirectTo: window.location.origin + target,
+          redirectTo: window.location.origin + "/login",
           queryParams: { hd: "vitstudent.ac.in" },
         },
       });
       if (error) throw error;
-      sessionStorage.removeItem("redirect_after_login");
-    } catch (error) {
-      setProblem(
-        error instanceof Error
-          ? error.message
-          : "Google sign-in failed. Please try again."
-      );
+    } catch {
+      setProblem("Google sign-in is unavailable. Try again or use your student email.");
       setBusy(null);
     }
   }
@@ -137,7 +137,7 @@ export function AccountAccess({ register = false }: { register?: boolean }) {
         ? await supabase.auth.signUp({
             email,
             password,
-            options: { data: { full_name: name } },
+            options: { data: { full_name: name }, emailRedirectTo: window.location.origin + "/verify-email" },
           })
         : await supabase.auth.signInWithPassword({ email, password });
       if (error) throw error;
@@ -145,18 +145,15 @@ export function AccountAccess({ register = false }: { register?: boolean }) {
         setLocation("/verify-email?email=" + encodeURIComponent(email));
         return;
       }
-      // The auth state listener also refreshes if this request fails.
-      await refresh().catch(() => {});
-      toast.success(register ? "Account created" : "Signed in");
-      const redirect = sessionStorage.getItem("redirect_after_login");
-      sessionStorage.removeItem("redirect_after_login");
-      setLocation(redirect || "/marketplace");
+      // The authorized generation handles success after the provider event.
+      if (!data.session) setProblem("No active session. Verify your email and sign in again.");
     } catch (error) {
-      setProblem(
-        error instanceof Error
-          ? error.message
-          : "Unable to continue. Please try again."
-      );
+      const code = (error as { code?: string })?.code;
+      setProblem(code === "email_not_confirmed"
+        ? "Confirm your VIT email using the verification link before signing in."
+        : code === "invalid_credentials" ? "Check your student email and password and try again."
+        : code === "user_banned" ? "This account is banned. Contact support to appeal."
+        : "Unable to continue. Check your details and connection, then retry or contact support.");
     } finally {
       setBusy(null);
     }

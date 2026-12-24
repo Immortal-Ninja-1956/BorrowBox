@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { useLocation } from "wouter";
 import { supabase } from "@/lib/supabase";
 import { Loader2, CheckCircle, Mail, RefreshCw } from "lucide-react";
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 import { useAuth } from "@/_core/hooks/useAuth";
 
@@ -11,62 +11,14 @@ import { usePageMetadata } from "@/_core/hooks/usePageMetadata";
 
 export default function VerifyEmail() {
   const [, setLocation] = useLocation();
-  const { refresh } = useAuth();
-  const [status, setStatus] = useState<"loading" | "verified" | "pending">(
-    "loading"
-  );
-  const [email, setEmail] = useState("");
+  const { isAuthenticated } = useAuth();
+  const email = new URLSearchParams(window.location.search).get("email");
 
   usePageMetadata(
     "Verify Email",
     "Verify your campus email address to finalize your BorrowBox account registration."
   );
   const [resending, setResending] = useState(false);
-
-  useEffect(() => {
-    // There are two ways users end up here:
-    //
-    // 1. REDIRECT FROM EMAIL LINK: Supabase redirects here with a hash fragment
-    //    (#access_token=...&type=signup). The Supabase client picks this up
-    //    automatically and fires an auth state change. If we detect a valid
-    //    session, the email is verified.
-    //
-    // 2. REDIRECT FROM REGISTER PAGE: After signing up, the user is sent here
-    //    with ?email=... to show a "check your email" message.
-
-    const params = new URLSearchParams(window.location.search);
-    const emailParam = params.get("email");
-    if (emailParam) {
-      setEmail(emailParam);
-    }
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange(async (event, session) => {
-      if (event === "SIGNED_IN" && session) {
-        // User clicked the confirmation link and was signed in
-        setStatus("verified");
-        await refresh();
-      } else if (event === "INITIAL_SESSION" && session) {
-        // Already has a session — email is verified
-        setStatus("verified");
-        await refresh();
-      } else if (event === "INITIAL_SESSION" && !session) {
-        // No session — show the "check your email" pending state
-        setStatus("pending");
-      }
-    });
-
-    // Safety timeout
-    const timeout = setTimeout(() => {
-      setStatus(prev => (prev === "loading" ? "pending" : prev));
-    }, 4000);
-
-    return () => {
-      subscription.unsubscribe();
-      clearTimeout(timeout);
-    };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleResendEmail = async () => {
     if (!email) {
@@ -76,34 +28,21 @@ export default function VerifyEmail() {
     setResending(true);
     const { error } = await supabase.auth.resend({
       type: "signup",
+      options: { emailRedirectTo: window.location.origin + "/verify-email" },
       email,
     });
     setResending(false);
 
     if (error) {
-      toast.error(error.message);
+      toast.error("Unable to resend verification. Please try again later.");
     } else {
       toast.success("Verification email resent!");
     }
   };
 
-  // Loading state
-  if (status === "loading") {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-background px-4">
-        <div className="w-full max-w-md text-center">
-          <Loader2 className="w-8 h-8 animate-spin text-primary mx-auto mb-4" />
-          <p className="text-muted-foreground text-sm">
-            Checking verification status...
-          </p>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <AuthCard>
-      {status === "verified" ? (
+      {isAuthenticated ? (
         <div className="text-center py-4">
           <div className="w-12 h-12 bg-green-100 dark:bg-green-900/30 rounded-full flex items-center justify-center mx-auto mb-4">
             <CheckCircle className="w-6 h-6 text-green-600 dark:text-green-400" />

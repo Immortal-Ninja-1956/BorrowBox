@@ -12,7 +12,9 @@ export type TrpcContext = {
 export async function createContext(
   opts: CreateExpressContextOptions
 ): Promise<TrpcContext> {
-  const session = await authenticateSession(opts.req);
+  const calls = opts.info?.calls;
+  const revocationOnly = calls?.length === 1 && calls[0].path === "auth.clearSession";
+  const session = await authenticateSession(opts.req, revocationOnly);
   return {
     req: opts.req,
     res: opts.res,

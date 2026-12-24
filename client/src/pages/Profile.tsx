@@ -1,3 +1,5 @@
+import { endSession } from "@/lib/sessionLifecycle";
+import { sessions } from "@/lib/sessionStore";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -32,6 +34,11 @@ export default function Profile() {
   const { isAuthenticated, user, loading: authLoading } = useAuth();
   const [, setLocation] = useLocation();
   const utils = trpc.useUtils();
+  const scope = sessions.snapshot();
+  const [confirmation, setConfirmation] = useState("");
+  const deletion = trpc.user.deleteAccount.useMutation({
+    onSuccess: () => { if (scope) void endSession(scope, "deleted"); },
+  });
 
   usePageMetadata(
     "My Profile",
@@ -405,6 +412,24 @@ export default function Profile() {
             </Button>
           </div>
         </form>
+
+        <section className="mt-8 rounded-xl border p-5">
+          <h2 className="text-lg font-bold">Delete BorrowBox account</h2>
+          <p className="my-3 text-sm">
+            This permanently blocks your BorrowBox identity on all devices, removes your profile,
+            contact and payment details, and retires unsold listings. Listing records, messages,
+            transactions and reviews remain. We retain your identity ID and a protected email
+            reservation to prevent automatic reenrollment. Your Supabase login remains separate.
+          </p>
+          <label className="text-sm font-semibold" htmlFor="confirm-deletion">Type DELETE to confirm</label>
+          <Input id="confirm-deletion" autoComplete="off" value={confirmation}
+            onChange={event => setConfirmation(event.target.value)} className="my-3" />
+          {deletion.error && <p className="mb-3 text-destructive" role="alert">{deletion.error.message}</p>}
+          <Button variant="destructive" disabled={confirmation !== "DELETE" || deletion.isPending}
+            onClick={() => deletion.mutate({ confirm: "DELETE" })}>
+            {deletion.isPending ? "Deleting…" : "Permanently delete account"}
+          </Button>
+        </section>
 
         {/* Recent Reviews List */}
         {userReviewsData && userReviewsData.reviews.length > 0 && (

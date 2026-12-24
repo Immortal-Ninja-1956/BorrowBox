@@ -115,6 +115,30 @@ describe.skipIf(!url)("PostgreSQL authentication and account lifecycle", () => {
     await expect(b.login()).rejects.toThrow(/revoked/);
   });
 
+  it("can revoke a verified session even when app access is denied, without creating an account", async () => {
+    const a = session();
+    const request = (paths: string[], token?: string) => createContext({
+      req: { headers: { authorization: token ? "Bearer " + token : undefined } },
+      info: { calls: paths.map(path => ({ path })) },
+    } as unknown as Parameters<typeof createContext>[0]);
+    const path = "auth.clearSession";
+    const guest = appRouter.createCaller(await request([path]));
+    await expect(guest.auth.clearSession()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    const context = await request([path], a.token);
+    expect(context.user).toBeNull();
+    await appRouter.createCaller(context).auth.clearSession();
+    expect(await sql`SELECT id FROM users`).toHaveLength(0);
+    await expect(a.login()).rejects.toThrow(/revoked/);
+    await expect(request([path, "auth.me"], a.token)).rejects.toThrow(/revoked/);
+    const banned = session();
+    const { user } = await banned.login();
+    await updateUserBanStatus(user.id, 1);
+    await expect(banned.login()).rejects.toThrow(/banned/);
+    await appRouter.createCaller(await request([path], banned.token)).auth.clearSession();
+    await updateUserBanStatus(user.id, 0);
+    await expect(banned.login()).rejects.toThrow(/revoked/);
+  });
+
   it("does not report successful revocation or authorization on dependency failure", async () => {
     const a = session();
     vi.stubEnv("ACCOUNT_RESERVATION_KEY", "");

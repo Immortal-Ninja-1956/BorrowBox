@@ -1,5 +1,5 @@
 import express from "express";
-import { apiError } from "./_core/errors";
+import { AuthUnavailable, apiError } from "./_core/errors";
 import { describe, expect, it, vi } from "vitest";
 import { resolveResponse } from "@trpc/server/http";
 import { TRPCError } from "@trpc/server";
@@ -9,6 +9,7 @@ import type { TrpcContext } from "./_core/context";
 
 const marker = "fixture-private-value";
 const api = router({
+  unavailable: publicProcedure.query(() => { throw new AuthUnavailable("account"); }),
   queryFailure: publicProcedure.query(() => { throw new Error(marker); }),
   wrapped: publicProcedure.query(() => {
     throw new TRPCError({ code: "BAD_REQUEST", cause: new Error(marker) });
@@ -34,6 +35,16 @@ describe("RPC responses", () => {
       expect(JSON.stringify(log.mock.calls)).toContain(data.requestId);
       expect(JSON.stringify(log.mock.calls)).not.toContain(marker);
     } finally { log.mockRestore(); }
+  });
+
+  it("returns only the authored account failure and a correlation ID on outages", async () => {
+    const response = await resolveResponse({
+      router: api, path: "unavailable", req: new Request("http://localhost/unavailable"),
+      createContext: async () => ({} as TrpcContext), error: null,
+    });
+    const { message, data } = (await response.json()).error.json;
+    expect(message).toContain("could not open your account");
+    expect(data).toEqual({ code: "SERVICE_UNAVAILABLE", httpStatus: 503, requestId: expect.any(String) });
   });
 
   it("sanitizes malformed Express JSON and preserves the client status", async () => {

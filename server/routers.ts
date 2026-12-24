@@ -97,8 +97,8 @@ export const appRouter = router({
       if (!opts.ctx.user) return null;
       return view.session.parse(opts.ctx.user);
     }),
-    clearSession: protectedProcedure.mutation(async ({ ctx }) => {
-      if (!ctx.sessionHash) throw new AuthUnavailable("revoke");
+    clearSession: publicProcedure.mutation(async ({ ctx }) => {
+      if (!ctx.sessionHash) throw new PublicError({ code: "UNAUTHORIZED", message: "A verified session is required." });
       try {
         await revokeSession(ctx.sessionHash);
       } catch {

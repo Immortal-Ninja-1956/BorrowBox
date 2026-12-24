@@ -52,7 +52,7 @@ function verifiedSessionHash(token: string, subject: string) {
   }
 }
 
-export async function authenticateSession(req: Request) {
+export async function authenticateSession(req: Request, revocationOnly = false) {
   const header = req.headers.authorization;
   if (header === undefined) return null;
   const token = /^Bearer ([^\s,]+)$/i.exec(header)?.[1];
@@ -65,6 +65,12 @@ export async function authenticateSession(req: Request) {
   }
   const user = result.data?.user;
   if (!user) invalid();
+  // Revoking one's own verified session must remain possible after a ban,
+  // eligibility loss or provisioning failure. It grants no application access.
+  if (revocationOnly) {
+    if (typeof user.id !== "string") invalid();
+    return { sessionHash: verifiedSessionHash(token, user.id.toLowerCase()), user: null };
+  }
   const { subject, email } = verifiedIdentity(user);
   const sessionHash = verifiedSessionHash(token, subject);
   try {
