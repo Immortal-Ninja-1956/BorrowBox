@@ -1,3 +1,4 @@
+import { PublicError, logFailure } from "./_core/errors";
 import { systemRouter } from "./_core/systemRouter";
 import {
   publicProcedure,
@@ -78,7 +79,7 @@ import { checkImageSafety } from "./vision";
 import { checkTextModeration } from "./moderation";
 import { isValidCurrencyFormat } from "../shared/currency";
 // Custom auth logic removed, moved to Supabase
-import { TRPCError } from "@trpc/server";
+
 
 
 
@@ -115,7 +116,7 @@ export const appRouter = router({
             const parsedCookies = cookie.parse(ctx.req.headers.cookie);
             token = parsedCookies["sb-access-token"];
           } catch (err) {
-            console.error("[Auth] Error parsing cookie for revocation:", err);
+            logFailure("Auth");
           }
         }
 
@@ -135,7 +136,7 @@ export const appRouter = router({
             }
             await revokeToken(tokenHash, expiresAt);
           } catch (err) {
-            console.error("[Auth] Failed to revoke session token:", err);
+            logFailure("Auth");
           }
         }
 
@@ -265,7 +266,7 @@ export const appRouter = router({
     sendWhatsAppOtp: protectedProcedure.mutation(async ({ ctx }) => {
       const user = await getUserById(ctx.user.id);
       if (!user || !user.whatsapp) {
-        throw new TRPCError({
+        throw new PublicError({
           code: "BAD_REQUEST",
           message: "No WhatsApp number associated with this account",
         });
@@ -279,13 +280,13 @@ export const appRouter = router({
 
       if (process.env.NODE_ENV !== "production") {
         console.log("\n========================================================");
-        console.log(`[WhatsApp Simulator] TO: ${user.whatsapp}`);
+        console.log("[WhatsApp Simulator] Development verification");
         console.log("--------------------------------------------------------");
         console.log(`Your CampusCart WhatsApp verification code is: ${otp}`);
         console.log(`This code will expire in 10 minutes.`);
         console.log("========================================================\n");
       } else {
-        console.log(`[WhatsApp] OTP sent to user ID: ${user.id}`);
+        console.log("[WhatsApp] Verification requested.");
       }
 
       return { success: true };
@@ -300,7 +301,7 @@ export const appRouter = router({
       .mutation(async ({ ctx, input }) => {
         const user = await getUserById(ctx.user.id);
         if (!user)
-          throw new TRPCError({
+          throw new PublicError({
             code: "UNAUTHORIZED",
             message: "Unauthorized",
           });
@@ -310,11 +311,11 @@ export const appRouter = router({
           !user.whatsappOtpExpiresAt ||
           user.whatsappOtp !== crypto.createHash("sha256").update(input.otp).digest("hex")
         ) {
-          throw new TRPCError({ code: "BAD_REQUEST", message: "Invalid OTP" });
+          throw new PublicError({ code: "BAD_REQUEST", message: "Invalid OTP" });
         }
 
         if (user.whatsappOtpExpiresAt.getTime() < Date.now()) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "OTP has expired",
           });
@@ -360,9 +361,9 @@ export const appRouter = router({
               status: "PENDING",
             });
           } catch (rejectionErr) {
-            console.error("[ItemRejection] Failed to record rejection in DB:", rejectionErr);
+            logFailure("ItemRejection");
           }
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: textCheck.reason || "Your listing was flagged for restricted content. Please review your title and description.",
           });
@@ -385,9 +386,9 @@ export const appRouter = router({
                 status: "PENDING",
               });
             } catch (rejectionErr) {
-              console.error("[ItemRejection] Failed to record image rejection in DB:", rejectionErr);
+              logFailure("ItemRejection");
             }
-            throw new TRPCError({
+            throw new PublicError({
               code: "BAD_REQUEST",
               message: safety.reason || "That photo didn't pass our check. Please use a clear, real photo of the item you're selling.",
             });
@@ -397,7 +398,7 @@ export const appRouter = router({
         if (!ctx.user.whatsappVerified) {
           const existing = await getItemsBySellerId(ctx.user.id);
           if (existing.length >= 1) {
-            throw new TRPCError({
+            throw new PublicError({
               code: "FORBIDDEN",
               message: "You've already posted 1 listing without verifying your WhatsApp. Verify your number to post more — it only takes a minute!",
             });
@@ -489,7 +490,7 @@ export const appRouter = router({
       .mutation(async ({ ctx, input }) => {
         const item = await getItemById(input.id);
         if (!item || item.sellerId !== ctx.user.id)
-          throw new TRPCError({ code: "FORBIDDEN", message: "Unauthorized" });
+          throw new PublicError({ code: "FORBIDDEN", message: "Unauthorized" });
 
         const finalTitle = input.title !== undefined ? input.title : item.title;
         const finalDescription = input.description !== undefined ? input.description : item.description;
@@ -513,9 +514,9 @@ export const appRouter = router({
               status: "PENDING",
             });
           } catch (rejectionErr) {
-            console.error("[ItemRejection] Failed to record rejection in DB:", rejectionErr);
+            logFailure("ItemRejection");
           }
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: textCheck.reason || "Your listing was flagged for restricted content. Please review your title and description.",
           });
@@ -538,9 +539,9 @@ export const appRouter = router({
                 status: "PENDING",
               });
             } catch (rejectionErr) {
-              console.error("[ItemRejection] Failed to record image rejection in DB:", rejectionErr);
+              logFailure("ItemRejection");
             }
-            throw new TRPCError({
+            throw new PublicError({
               code: "BAD_REQUEST",
               message: safety.reason || "That photo didn't pass our check. Please use a clear, real photo of the item you're selling.",
             });
@@ -548,7 +549,7 @@ export const appRouter = router({
         }
 
         if (item.status !== "OPEN") {
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "This listing is no longer editable since it's already been sold or completed.",
           });
@@ -569,7 +570,7 @@ export const appRouter = router({
       .mutation(async ({ ctx, input }) => {
         const item = await getItemById(input.id);
         if (!item || item.sellerId !== ctx.user.id)
-          throw new TRPCError({ code: "FORBIDDEN", message: "Unauthorized" });
+          throw new PublicError({ code: "FORBIDDEN", message: "Unauthorized" });
         await deleteItem(input.id);
         return { success: true };
       }),
@@ -585,11 +586,11 @@ export const appRouter = router({
       .mutation(async ({ ctx, input }) => {
         const item = await getItemById(input.itemId);
         if (!item) {
-          throw new TRPCError({ code: "NOT_FOUND", message: "Item not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Item not found" });
         }
         const existingReport = await getItemReportByUserAndItem(input.itemId, ctx.user.id);
         if (existingReport) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "You have already reported this item.",
           });
@@ -601,34 +602,6 @@ export const appRouter = router({
           description: input.description,
         });
         return { success: true };
-      }),
-
-    testVision: protectedProcedure
-      .query(async () => {
-        const hasProj = !!process.env.GOOGLE_PROJECT_ID;
-        const hasEmail = !!process.env.GOOGLE_CLIENT_EMAIL;
-        const hasKey = !!process.env.GOOGLE_PRIVATE_KEY;
-        
-        let clientStatus = "Not initialized";
-        let errorMsg = null;
-        
-        try {
-          const testRes = await checkImageSafety("https://images.unsplash.com/photo-1541963463532-d68292c34b19");
-          clientStatus = `Checked test image, result: ${JSON.stringify(testRes)}`;
-        } catch (err: any) {
-          clientStatus = "Failed to run checkImageSafety function";
-          errorMsg = err.message || String(err);
-        }
-        
-        return {
-          env: {
-            GOOGLE_PROJECT_ID: hasProj ? "Present" : "Missing",
-            GOOGLE_CLIENT_EMAIL: hasEmail ? "Present" : "Missing",
-            GOOGLE_PRIVATE_KEY: hasKey ? `Present (length: ${process.env.GOOGLE_PRIVATE_KEY?.length})` : "Missing"
-          },
-          clientStatus,
-          errorMsg
-        };
       }),
 
     getPriceSuggestion: publicProcedure
@@ -654,24 +627,24 @@ export const appRouter = router({
       .mutation(async ({ ctx, input }) => {
         const item = await getItemById(input.itemId);
         if (!item)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Item not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Item not found" });
         
         const textCheck = checkTextModeration(item.title, item.description);
         if (!textCheck.safe) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: textCheck.reason || "This item contains restricted keywords and cannot be transacted.",
           });
         }
 
         if (ctx.user.id === item.sellerId) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "FORBIDDEN",
             message: "Sellers cannot buy their own items",
           });
         }
         if (item.status !== "OPEN") {
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "This item is no longer open for offers.",
           });
@@ -683,7 +656,7 @@ export const appRouter = router({
           d => d.buyerId === buyerId && d.status !== "CANCELLED"
         );
         if (hasExistingDeal) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "You have already expressed interest in this item.",
           });
@@ -708,13 +681,13 @@ export const appRouter = router({
       .query(async ({ ctx, input }) => {
         const deal = await getDealById(input.id);
         if (!deal) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "NOT_FOUND",
             message: "Deal not found",
           });
         }
         if (ctx.user.id !== deal.buyerId && ctx.user.id !== deal.sellerId) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "FORBIDDEN",
             message: "You are not authorized to view this deal.",
           });
@@ -730,7 +703,7 @@ export const appRouter = router({
 
         const item = await getItemById(input.itemId);
         if (!item) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "NOT_FOUND",
             message: "Item not found",
           });
@@ -761,9 +734,9 @@ export const appRouter = router({
       .mutation(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (ctx.user.id !== deal.sellerId) {
-          throw new TRPCError({ code: "FORBIDDEN" });
+          throw new PublicError({ code: "FORBIDDEN" });
         }
 
         await advanceDealStatusAtomically(input.dealId, deal.status, input.status, ctx.user.id);
@@ -772,9 +745,7 @@ export const appRouter = router({
         if (deal.buyerId) {
           const buyer = await getUserById(deal.buyerId);
           if (buyer?.email) {
-            console.log(
-              `[Email] To ${buyer.email}: Your deal #${deal.id} status updated to ${input.status}`
-            );
+            console.log("[Email] Deal notification simulated.");
           }
         }
         return { success: true };
@@ -785,12 +756,12 @@ export const appRouter = router({
       .mutation(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (ctx.user.id !== deal.buyerId) {
-          throw new TRPCError({ code: "FORBIDDEN" });
+          throw new PublicError({ code: "FORBIDDEN" });
         }
         if (deal.status !== "DELIVERED")
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "Deal must be DELIVERED before confirming",
           });
@@ -813,9 +784,9 @@ export const appRouter = router({
       .query(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (ctx.user.id !== deal.buyerId && ctx.user.id !== deal.sellerId && ctx.user.role !== "admin") {
-          throw new TRPCError({ code: "FORBIDDEN", message: "Unauthorized" });
+          throw new PublicError({ code: "FORBIDDEN", message: "Unauthorized" });
         }
         return await getDealEventsByDealId(input.dealId);
       }),
@@ -825,12 +796,12 @@ export const appRouter = router({
       .mutation(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (ctx.user.id !== deal.buyerId) {
-          throw new TRPCError({ code: "FORBIDDEN" });
+          throw new PublicError({ code: "FORBIDDEN" });
         }
         if (!canCompleteDeal(deal))
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "Must confirm delivery before marking as paid",
           });
@@ -844,15 +815,15 @@ export const appRouter = router({
       .mutation(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (ctx.user.id !== deal.buyerId && ctx.user.id !== deal.sellerId) {
-          throw new TRPCError({ code: "FORBIDDEN", message: "Unauthorized" });
+          throw new PublicError({ code: "FORBIDDEN", message: "Unauthorized" });
         }
         try {
           await cancelDealAtomically(input.dealId, ctx.user.id, deal.status);
         } catch (err: any) {
           if (err?.message === "CANNOT_CANCEL_TERMINAL") {
-            throw new TRPCError({
+            throw new PublicError({
               code: "BAD_REQUEST",
               message: "Cannot cancel a completed, cancelled, or disputed deal",
             });
@@ -866,9 +837,7 @@ export const appRouter = router({
         if (otherPartyId) {
           const otherUser = await getUserById(otherPartyId);
           if (otherUser?.email) {
-            console.log(
-              `[Email] To ${otherUser.email}: Deal #${deal.id} has been cancelled.`
-            );
+            console.log("[Email] Deal notification simulated.");
           }
         }
 
@@ -880,9 +849,9 @@ export const appRouter = router({
       .query(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (ctx.user.id !== deal.buyerId && ctx.user.id !== deal.sellerId) {
-          throw new TRPCError({ code: "FORBIDDEN", message: "Unauthorized" });
+          throw new PublicError({ code: "FORBIDDEN", message: "Unauthorized" });
         }
         return { qrCode: deal.upiQrCode };
       }),
@@ -903,27 +872,27 @@ export const appRouter = router({
       .mutation(async ({ ctx, input }) => {
         const deal = await getDealRawById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (ctx.user.id !== deal.sellerId) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "FORBIDDEN",
             message: "Only the seller can confirm with PIN",
           });
         }
         if (!canCompleteDeal(deal)) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "PIN entry requires a confirmed delivery on an active deal.",
           });
         }
         if (deal.pinLockedAt) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "PIN entry is locked due to too many failed attempts. Please raise a dispute to unlock.",
           });
         }
         if (!deal.pinHash) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "INTERNAL_SERVER_ERROR",
             message: "PIN hash is missing for this deal",
           });
@@ -932,7 +901,7 @@ export const appRouter = router({
         // Global sliding window PIN limit check (persisted in DB)
         const isGlobalLocked = await checkGlobalPinLimit(ctx.user.id);
         if (isGlobalLocked) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "TOO_MANY_REQUESTS",
             message: "Global PIN limit exceeded. Your account is temporarily locked from confirming deals.",
           });
@@ -947,12 +916,12 @@ export const appRouter = router({
           await incrementPinAttempts(input.dealId);
           if (newAttempts >= 3) {
             await lockDealPin(input.dealId);
-            throw new TRPCError({
+            throw new PublicError({
               code: "BAD_REQUEST",
               message: "PIN is now locked after 3 failed attempts. Raise a dispute to reset.",
             });
           }
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: `Incorrect PIN. ${3 - newAttempts} attempt(s) remaining.`,
           });
@@ -972,28 +941,28 @@ export const appRouter = router({
       .mutation(async ({ ctx, input }) => {
         const deal = await getDealRawById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (ctx.user.id !== deal.buyerId) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "FORBIDDEN",
             message: "Only the buyer can submit a UTR",
           });
         }
         if (!(["PAID", "DISPUTED"] as string[]).includes(deal.status)) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "UTR can only be submitted for completed or disputed deals",
           });
         }
         if (deal.utr) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "A UTR has already been submitted for this deal",
           });
         }
         const duplicate = await isDuplicateUtr(input.utr, input.dealId);
         if (duplicate) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "This UTR has already been used on another deal",
           });
@@ -1007,15 +976,15 @@ export const appRouter = router({
       .mutation(async ({ ctx, input }) => {
         const deal = await getDealRawById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (ctx.user.id !== deal.buyerId && ctx.user.id !== deal.sellerId) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "FORBIDDEN",
             message: "Only participants can raise a dispute",
           });
         }
         if (["PAID", "CANCELLED"].includes(deal.status)) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "Cannot dispute a completed or cancelled deal",
           });
@@ -1047,9 +1016,9 @@ export const appRouter = router({
       .mutation(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (deal.status !== "PAID")
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "Can only review completed deals",
           });
@@ -1064,14 +1033,14 @@ export const appRouter = router({
           role = "seller";
           revieweeId = deal.buyerId!;
         } else {
-          throw new TRPCError({
+          throw new PublicError({
             code: "FORBIDDEN",
             message: "You are not part of this deal",
           });
         }
 
         if (revieweeId === ctx.user.id) {
-          throw new TRPCError({ code: 'BAD_REQUEST', message: 'Cannot review yourself' });
+          throw new PublicError({ code: 'BAD_REQUEST', message: 'Cannot review yourself' });
         }
 
         // Ensure user hasn't already reviewed this deal
@@ -1080,7 +1049,7 @@ export const appRouter = router({
           r => r.reviewerId === ctx.user.id
         );
         if (hasReviewed) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "You have already left a review for this deal",
           });
@@ -1103,9 +1072,9 @@ export const appRouter = router({
       .query(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (deal.buyerId !== ctx.user.id && deal.sellerId !== ctx.user.id) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "FORBIDDEN",
             message: "Not a participant in this deal",
           });
@@ -1128,9 +1097,9 @@ export const appRouter = router({
       .query(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (deal.buyerId !== ctx.user.id && deal.sellerId !== ctx.user.id) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "FORBIDDEN",
             message: "Not a participant in this deal",
           });
@@ -1143,9 +1112,9 @@ export const appRouter = router({
       .mutation(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (deal.buyerId !== ctx.user.id && deal.sellerId !== ctx.user.id) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "FORBIDDEN",
             message: "Not a participant in this deal",
           });

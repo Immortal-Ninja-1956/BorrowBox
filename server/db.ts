@@ -1,3 +1,4 @@
+import { PublicError, logFailure } from "./_core/errors";
 import { eq, desc, and, or, sql, like, ilike, asc, lt, ne, inArray, isNull, gte, lte } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
@@ -12,7 +13,7 @@ import type {
   InsertImageVisionCache,
 } from "../drizzle/schema";
 import crypto from "crypto";
-import { TRPCError } from "@trpc/server";
+
 import { parseCurrencyAmount } from "../shared/currency";
 import { canCompleteDeal, canParticipantCancel, isDealFrozen, isValidDealTransition } from "../shared/dealLifecycle";
 import { decryptPin } from "./pin";
@@ -45,7 +46,7 @@ export async function getDb() {
           return _db;
         } catch (error) {
           attempt++;
-          console.warn(`[Database] Failed to connect (Attempt ${attempt}/${maxRetries}):`, error);
+          logFailure("Database");
           if (attempt >= maxRetries) {
             _connectionPromise = null;
             throw new Error(`Database connection failed after ${maxRetries} attempts`);
@@ -65,7 +66,7 @@ export async function closeDbConnection() {
     try {
       await _client.end({ timeout: 5 });
     } catch (err) {
-      console.warn("[Database] Error during client.end():", err);
+      logFailure("Database");
     }
     _client = null;
     _db = null;
@@ -454,13 +455,13 @@ export async function updateDealPinData(
 export async function revealDealPin(dealId: number, buyerId: number) {
   return withLockedDeal(dealId, async (tx, deal, item) => {
     if (buyerId !== deal.buyerId) {
-      throw new TRPCError({ code: "FORBIDDEN", message: "Only the buyer can view the deal PIN" });
+      throw new PublicError({ code: "FORBIDDEN", message: "Only the buyer can view the deal PIN" });
     }
     if (!canCompleteDeal(deal) || item.status !== "DELIVERED" || item.deletedAt) {
       conflict("PIN unavailable until delivery is confirmed for an active sale.");
     }
     if (!deal.pinEncrypted || !deal.pinHash) {
-      throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "PIN data is missing for this deal" });
+      throw new PublicError({ code: "INTERNAL_SERVER_ERROR", message: "PIN data is missing for this deal" });
     }
     const pin = decryptPin(deal.pinEncrypted);
     if (!deal.pinViewedAt) {
@@ -515,14 +516,14 @@ type Database = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 function conflict(message: string): never {
-  throw new TRPCError({ code: "CONFLICT", message });
+  throw new PublicError({ code: "CONFLICT", message });
 }
 
 // Always lock the listing before any of its deals, including competing offers.
 // A deal lookup before locking is only a locator. Re-read its state under lock.
 async function lockListing(tx: Transaction, itemId: number) {
   const [item] = await tx.select().from(items).where(eq(items.id, itemId)).for("update");
-  if (!item) throw new TRPCError({ code: "NOT_FOUND", message: "Item not found" });
+  if (!item) throw new PublicError({ code: "NOT_FOUND", message: "Item not found" });
   return item;
 }
 
@@ -534,7 +535,7 @@ async function withLockedDeal<T>(
   if (!db) throw new Error("Database not available");
   return db.transaction(async tx => {
     const [ref] = await tx.select({ itemId: deals.itemId }).from(deals).where(eq(deals.id, dealId));
-    if (!ref) throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+    if (!ref) throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
     const item = await lockListing(tx, ref.itemId);
     const [deal] = await tx.select().from(deals).where(eq(deals.id, dealId)).for("update");
     if (!deal || deal.itemId !== item.id || deal.sellerId !== item.sellerId) {
@@ -570,7 +571,7 @@ async function cancelAndReconcile(
 
 export async function setDealDisputed(dealId: number, actorId: number, expected: Status) {
   await withLockedDeal(dealId, async (tx, deal) => {
-    if (actorId !== deal.buyerId && actorId !== deal.sellerId) throw new TRPCError({ code: "FORBIDDEN" });
+    if (actorId !== deal.buyerId && actorId !== deal.sellerId) throw new PublicError({ code: "FORBIDDEN" });
     if (deal.status !== expected) conflict("Deal changed. Refresh before raising a dispute.");
     if (deal.disputeCount >= 3) {
       conflict("Dispute limit reached for this deal (maximum 3 disputes allowed). Please contact support for manual resolution.");
@@ -598,10 +599,10 @@ export async function completeDealAtomically(
 ) {
   await withLockedDeal(dealId, async (tx, deal, item) => {
     if (verifiedHash !== undefined) {
-      if (deal.sellerId !== actorId) throw new TRPCError({ code: "FORBIDDEN" });
+      if (deal.sellerId !== actorId) throw new PublicError({ code: "FORBIDDEN" });
       if (deal.pinLockedAt || deal.pinHash !== verifiedHash) conflict("PIN changed or locked.");
     } else if (deal.buyerId !== actorId) {
-      throw new TRPCError({ code: "FORBIDDEN" });
+      throw new PublicError({ code: "FORBIDDEN" });
     }
     if (deal.status !== expected || !canCompleteDeal(deal)) conflict("Deal is not ready for payment.");
     if (item.status !== "DELIVERED" || item.deletedAt) conflict("Listing is not awaiting payment.");
@@ -699,7 +700,7 @@ export async function confirmDeliveryAtomically(
   dealId: number, qrCode: string | undefined, actorId: number,
 ) {
   await withLockedDeal(dealId, async (tx, deal, item) => {
-    if (actorId !== deal.buyerId) throw new TRPCError({ code: "FORBIDDEN" });
+    if (actorId !== deal.buyerId) throw new PublicError({ code: "FORBIDDEN" });
     if (item.status !== "DELIVERED" || item.deletedAt) conflict("Listing is not awaiting confirmation.");
     await transition(tx, deal, "CONFIRMED", actorId, "Delivery confirmed by buyer");
     await tx.update(deals).set({ buyerConfirmed: 1, upiQrCode: qrCode ?? null })
@@ -711,7 +712,7 @@ export async function advanceDealStatusAtomically(
   dealId: number, expected: Status, status: "OPEN" | "Shipped" | "DELIVERED", actorId: number,
 ) {
   await withLockedDeal(dealId, async (tx, deal, item) => {
-    if (actorId !== deal.sellerId) throw new TRPCError({ code: "FORBIDDEN" });
+    if (actorId !== deal.sellerId) throw new PublicError({ code: "FORBIDDEN" });
     if (deal.status !== expected || item.status === "SOLD" || item.deletedAt) {
       conflict("The listing or deal has changed. Refresh before continuing.");
     }
@@ -739,7 +740,7 @@ export async function cancelDealAtomically(
   dealId: number, actorId: number, expected: Status,
 ) {
   await withLockedDeal(dealId, async (tx, deal, item) => {
-    if (actorId !== deal.buyerId && actorId !== deal.sellerId) throw new TRPCError({ code: "FORBIDDEN" });
+    if (actorId !== deal.buyerId && actorId !== deal.sellerId) throw new PublicError({ code: "FORBIDDEN" });
     if (deal.status !== expected) conflict("Deal changed. Refresh before cancelling.");
     if (!canParticipantCancel(deal.status)) {
       throw new Error("CANNOT_CANCEL_TERMINAL");
@@ -1055,7 +1056,7 @@ export async function revokeToken(tokenHash: string, expiresAt: Date) {
   try {
     await db.delete(revoked_tokens).where(lt(revoked_tokens.expiresAt, new Date()));
   } catch (err) {
-    console.error("[Database] Error cleaning up expired tokens:", err);
+    logFailure("Database");
   }
 
   return await db.insert(revoked_tokens).values({
@@ -1237,7 +1238,7 @@ export async function saveVisionCacheByHash(data: InsertImageVisionCache) {
       .values(data)
       .onConflictDoNothing();
   } catch (err) {
-    console.error("[Database] Error saving vision cache:", err);
+    logFailure("Database");
   }
 }
 
@@ -1314,7 +1315,7 @@ export async function runDistributedGuardedCleanupJob(): Promise<boolean> {
     }
     return true;
   } catch (err) {
-    console.error("[Distributed Scheduler] Error during cleanup job execution:", err);
+    logFailure("Distributed Scheduler");
     return false;
   }
 }
@@ -1481,7 +1482,7 @@ export async function recordGlobalPinFailure(userId: number, dealId: number): Pr
       reporterId: userId,
       reason: "Security Alert: Brute Force",
       description: `User ${userId} has exceeded the global PIN attempt limit (15 failed attempts across deals) and is locked for 1 hour.`,
-    }).catch(e => console.error("Failed to create admin alert for PIN brute force:", e));
+    }).catch(() => logFailure("pin.alert"));
   }
 
   return { count: newCount, hitLimit };

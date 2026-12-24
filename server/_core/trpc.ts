@@ -1,10 +1,21 @@
+import { PublicError, logFailure } from "./errors";
 import { NOT_ADMIN_ERR_MSG, UNAUTHED_ERR_MSG } from "@shared/const";
-import { initTRPC, TRPCError } from "@trpc/server";
+import { initTRPC } from "@trpc/server";
 import superjson from "superjson";
 import type { TrpcContext } from "./context";
 
 const t = initTRPC.context<TrpcContext>().create({
   transformer: superjson,
+  errorFormatter({ shape, error, type }) {
+    const { code, httpStatus } = shape.data;
+    const intentional = error instanceof PublicError && !error.cause && httpStatus < 500;
+    const requestId = intentional ? undefined : logFailure("rpc." + type, httpStatus);
+    return {
+      code: shape.code,
+      message: intentional ? error.message : httpStatus >= 500 ? "Request failed. Please try again." : "Invalid request.",
+      data: { code, httpStatus, requestId },
+    };
+  },
 });
 
 export const router = t.router;
@@ -14,7 +25,7 @@ const requireUser = t.middleware(async opts => {
   const { ctx, next } = opts;
 
   if (!ctx.user) {
-    throw new TRPCError({ code: "UNAUTHORIZED", message: UNAUTHED_ERR_MSG });
+    throw new PublicError({ code: "UNAUTHORIZED", message: UNAUTHED_ERR_MSG });
   }
 
   return next({
@@ -32,7 +43,7 @@ export const adminProcedure = t.procedure.use(
     const { ctx, next } = opts;
 
     if (!ctx.user || ctx.user.role !== "admin") {
-      throw new TRPCError({ code: "FORBIDDEN", message: NOT_ADMIN_ERR_MSG });
+      throw new PublicError({ code: "FORBIDDEN", message: NOT_ADMIN_ERR_MSG });
     }
 
     return next({

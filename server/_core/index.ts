@@ -1,3 +1,4 @@
+import { logFailure, apiError } from "./errors";
 import "dotenv/config";
 import express from "express";
 import path from "path";
@@ -152,7 +153,7 @@ async function startServer() {
       res.header("Content-Type", "application/xml");
       res.send(xml);
     } catch (err) {
-      console.error("[Sitemap] Error generating sitemap:", err);
+      logFailure("Sitemap");
       res.status(500).end();
     }
   });
@@ -161,6 +162,8 @@ async function startServer() {
     "/api/trpc",
     createExpressMiddleware({ router: appRouter, createContext })
   );
+
+  app.use(apiError);
 
   if (process.env.NODE_ENV === "development") {
     await setupVite(app, server);
@@ -179,7 +182,7 @@ async function startServer() {
     try {
       await runDistributedGuardedCleanupJob();
     } catch (err) {
-      console.error("[Distributed Scheduler] Unexpected error during cleanup execution:", err);
+      logFailure("Distributed Scheduler");
     }
   }, 15 * 60 * 1000); // Run every 15 minutes
 
@@ -197,7 +200,7 @@ async function startServer() {
         const { closeDbConnection } = await import("../db");
         await closeDbConnection();
       } catch (err) {
-        console.error("[Server] Error closing database connection:", err);
+        logFailure("Server");
       }
       console.log("[Server] Graceful shutdown complete.");
       process.exit(0);
@@ -213,4 +216,4 @@ async function startServer() {
   process.on("SIGINT", () => gracefulShutdown("SIGINT"));
 }
 
-startServer().catch(console.error);
+startServer().catch(() => logFailure("startup"));

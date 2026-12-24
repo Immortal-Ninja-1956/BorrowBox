@@ -1,3 +1,4 @@
+import { PublicError, logFailure } from "./errors";
 import type { Request } from "express";
 import * as db from "../db";
 import type { User } from "../../drizzle/schema";
@@ -55,7 +56,7 @@ export async function authenticateRequest(req: Request): Promise<User | null> {
       const parsedCookies = cookie.parse(req.headers.cookie);
       token = parsedCookies["sb-access-token"];
     } catch (err) {
-      console.error("[Auth] Error parsing request cookies:", err);
+      logFailure("Auth");
     }
   }
 
@@ -67,7 +68,7 @@ export async function authenticateRequest(req: Request): Promise<User | null> {
     const tokenHash = hashToken(token);
     if (await db.isTokenRevoked(tokenHash)) {
       console.warn("[Auth] Rejected revoked token attempt");
-      throw new TRPCError({
+      throw new PublicError({
         code: "UNAUTHORIZED",
         message: "Session token has been revoked",
       });
@@ -81,17 +82,17 @@ export async function authenticateRequest(req: Request): Promise<User | null> {
       } = await supabase.auth.getUser(token);
 
       if (error || !authUser || !authUser.email) {
-        console.warn(`[Auth] Supabase token verification failed: ${error?.message || "No user payload"}`);
-        throw new TRPCError({
+        logFailure("auth.verify", 401);
+        throw new PublicError({
           code: "UNAUTHORIZED",
-          message: error?.message || "Invalid or expired session token",
+          message: "Invalid or expired session token",
         });
       }
 
       // 3. Enforce email domain restriction — only @vitstudent.ac.in allowed
       if (!isAllowedEmail(authUser.email)) {
-        console.warn(`[Auth] Rejected non-VIT email: ${authUser.email}`);
-        throw new TRPCError({
+        logFailure("auth.verify", 401);
+        throw new PublicError({
           code: "FORBIDDEN",
           message: `Only ${ALLOWED_EMAIL_DOMAIN} college emails are allowed on this platform.`,
         });
@@ -116,7 +117,7 @@ export async function authenticateRequest(req: Request): Promise<User | null> {
 
       // 6. Reject banned users
       if (!user || user.isBanned === 1) {
-        throw new TRPCError({
+        throw new PublicError({
           code: "FORBIDDEN",
           message: "Your account has been banned.",
         });
@@ -127,8 +128,8 @@ export async function authenticateRequest(req: Request): Promise<User | null> {
       if (err instanceof TRPCError) {
         throw err;
       }
-      console.error("[Auth] Transient or network error during authentication verification:", err);
-      throw new TRPCError({
+      logFailure("Auth");
+      throw new PublicError({
         code: "UNAUTHORIZED",
         message: "Authentication service is currently unavailable.",
       });

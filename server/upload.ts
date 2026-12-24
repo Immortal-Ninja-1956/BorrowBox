@@ -1,3 +1,4 @@
+import { logFailure } from "./_core/errors";
 import { Router } from "express";
 import multer from "multer";
 import path from "path";
@@ -117,11 +118,15 @@ uploadRouter.post(
       }
       next();
     } catch (err) {
-      console.error("[Upload Auth] Verification failed:", err);
+      logFailure("Upload Auth");
       res.status(401).json({ error: "Unauthorized: Authentication verification failed." });
     }
   },
-  upload.single("image"),
+  (req, res, next) => upload.single("image")(req, res, error => {
+    if (!error) return next();
+    const status = error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE" ? 413 : 400;
+    res.status(status).json({ error: "Invalid image upload.", requestId: logFailure("upload.parse", status) });
+  }),
   async (req, res) => {
     if (!req.file) {
       res.status(400).json({ error: "No image file provided" });
@@ -149,8 +154,7 @@ uploadRouter.post(
         res.json({ imageUrl });
       }
     } catch (error: any) {
-      console.error("[Upload] Error uploading image:", error);
-      res.status(500).json({ error: error.message || "Failed to upload image" });
+      res.status(500).json({ error: "Failed to upload image", requestId: logFailure("upload.storage") });
     }
   }
 );
