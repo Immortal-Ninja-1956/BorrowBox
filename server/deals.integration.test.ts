@@ -358,6 +358,7 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
       await old`INSERT INTO users (name,email,role) VALUES
         ('Legacy Admin','Admin@vitstudent.ac.in','admin'),
         ('Deleted User','deleted_user_3@deleted.invalid','user')`;
+      await old`INSERT INTO items ("sellerId",title,amount) VALUES (3,'Retired',2)`;
       await old`INSERT INTO reviews ("dealId","reviewerId","revieweeId",rating,role)
         VALUES (2,2,1,5,'buyer')`;
       await old.begin(async tx => {
@@ -368,6 +369,10 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
       expect(legacy[1]).toMatchObject({ id: 2, role: "admin", email: "Admin@vitstudent.ac.in" });
       expect(legacy[2].deletedAt).toBeInstanceOf(Date);
       expect(legacy[2].isBanned).toBe(1);
+      expect(await old`SELECT id FROM items WHERE "sellerId"=3 AND "deletedAt" IS NOT NULL`).toHaveLength(1);
+      expect(await old`SELECT id FROM items WHERE "sellerId"=1 AND "deletedAt" IS NULL`).toHaveLength(1);
+      await expect(old`INSERT INTO users (name,email) VALUES ('Collision','admin@vitstudent.ac.in')`)
+        .rejects.toMatchObject({ code: "23505" });
       expect(await old`SELECT r.rating FROM reviews r JOIN deals d ON d.id=r."dealId"
         JOIN items i ON i.id=d."itemId" WHERE d.status='PAID' AND i."sellerId"=r."revieweeId"`)
         .toMatchObject([{ rating: 5 }]);

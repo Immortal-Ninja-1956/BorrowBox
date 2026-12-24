@@ -4,6 +4,10 @@ import { deals, item_rejections, items, users } from "../drizzle/schema";
 import { PublicError } from "./_core/errors";
 import { getDb } from "./db";
 
+function mismatchedKey(keyId: string) {
+  return and(isNotNull(users.reservedEmail), ne(users.reservationKeyId, keyId));
+}
+
 function deny(message: string): never {
   throw new PublicError({ code: "FORBIDDEN", message });
 }
@@ -43,7 +47,7 @@ export async function resolveAccount(subject: string, email: string, fullName: u
     const [blocked] = await tx.select({ id: users.id }).from(users).where(or(
       eq(users.reservedEmail, reservedEmail),
       and(isNotNull(users.deletedAt), or(isNull(users.reservationKeyId),
-        and(isNotNull(users.reservedEmail), ne(users.reservationKeyId, reservationKeyId)))),
+        mismatchedKey(reservationKeyId))),
       // An unknown subject could be an existing student with a changed address.
       !account ? isNull(users.providerId) : undefined,
     )).limit(1);
@@ -84,12 +88,16 @@ export async function deleteAccount(userId: number) {
       .where(and(eq(item_rejections.userId, userId), eq(item_rejections.status, "PENDING"))).limit(1);
     if (pending) deny("Wait for pending listing reviews to finish before deleting your account.");
 
+    const reserved = reservation(account.email);
+    const [wrongKey] = await tx.select({ id: users.id }).from(users)
+      .where(mismatchedKey(reserved.reservationKeyId)).limit(1);
+    if (wrongKey) deny("Account deletion is temporarily unavailable. Contact BorrowBox support.");
     const deletedAt = new Date();
     await tx.update(items).set({ deletedAt }).where(and(
       eq(items.sellerId, userId), isNull(items.deletedAt), ne(items.status, "SOLD"),
     ));
     await tx.update(users).set({
-      ...reservation(account.email), deletedAt,
+      ...reserved, deletedAt,
       email: `deleted_user_${userId}@deleted.invalid`, name: "Deleted User",
       isBanned: 1, isEmailVerified: 0, tokenVersion: sql`${users.tokenVersion} + 1`,
       upiId: null, upiName: null, whatsapp: null, whatsappVerified: 0,

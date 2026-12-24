@@ -1,4 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import express from "express";
+import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
@@ -63,6 +65,40 @@ describe.skipIf(!url)("PostgreSQL authentication and account lifecycle", () => {
     };
     return { sub, session_id, email, token, login };
   }
+
+  it("enforces authorization and revocation through the actual Express batch transport", async () => {
+    const app = express();
+    app.use("/api/trpc", createExpressMiddleware({ router: appRouter, createContext }));
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise<void>(resolve => server.once("listening", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Expected loopback port");
+      const api = "http://127.0.0.1:" + address.port + "/api/trpc/";
+      const a = session();
+      const headers = { authorization: "Bearer " + a.token, cookie: "sb-access-token=ignored" };
+      const me = () => fetch(api + "auth.me?batch=1", { headers });
+      const guest = await fetch(api + "auth.me?batch=1", { headers: { cookie: "sb-access-token=" + a.token } });
+      expect((await guest.json())[0].result.data.json).toBeNull();
+      expect(getUser).not.toHaveBeenCalled();
+      const profile = (await (await me()).json())[0].result.data.json;
+      expect(Object.keys(profile).sort()).toEqual(["email", "id", "name", "role"]);
+      await updateUserBanStatus(profile.id, 1);
+      const denied = await me();
+      expect(denied.status).toBe(403);
+      expect((await denied.json())[0].error.json.message).toContain("banned");
+      const logout = await fetch(api + "auth.clearSession?batch=1", {
+        method: "POST", headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ 0: { json: null } }),
+      });
+      expect(logout.status).toBe(200);
+      expect(logout.headers.get("set-cookie")).toBeNull();
+      await updateUserBanStatus(profile.id, 0);
+      expect((await me()).status).toBe(401);
+    } finally {
+      server.close();
+    }
+  });
 
   it("serializes simultaneous first logins and never accepts metadata privileges", async () => {
     const first = session();
@@ -172,7 +208,8 @@ describe.skipIf(!url)("PostgreSQL authentication and account lifecycle", () => {
   it("preserves sales and reviews, retires inventory, scrubs PII and blocks reenrollment across devices", async () => {
     const a = session();
     const { user, caller } = await a.login();
-    const buyer = (await session().login()).user;
+    const buyerSession = session();
+    const { user: buyer, caller: buyerCaller } = await buyerSession.login();
     await sql`UPDATE users SET "upiId"='fixture',"upiName"='fixture',whatsapp='fixture',"resetToken"='fixture' WHERE id=${user.id}`;
     const [sold] = await sql`INSERT INTO items ("sellerId",title,amount,status) VALUES
       (${user.id},'Sold',5,'SOLD'),(${user.id},'Unsold',2,'OPEN') RETURNING id`;
@@ -194,9 +231,10 @@ describe.skipIf(!url)("PostgreSQL authentication and account lifecycle", () => {
     await expect(session(undefined, a.sub).login()).rejects.toThrow(/deleted/);
     const successor = session(a.email);
     await expect(successor.login()).rejects.toThrow(/review/);
-    await expect(session(a.email, (await sql`SELECT "providerId" FROM users WHERE id=${buyer.id}`)[0].providerId).login()).rejects.toThrow(/review/);
+    await expect(session(a.email, buyerSession.sub).login()).rejects.toThrow(/review/);
     vi.stubEnv("ACCOUNT_RESERVATION_KEY", randomBytes(32).toString("hex"));
     await expect(successor.login()).rejects.toThrow(/review/);
+    await expect(buyerCaller.user.deleteAccount({ confirm: "DELETE" })).rejects.toThrow(/unavailable/);
     await sql`UPDATE users SET "reservedEmail"=NULL WHERE id=${user.id}`;
     expect((await successor.login()).user.id).not.toBe(user.id);
     await expect(a.login()).rejects.toThrow(/deleted/);
