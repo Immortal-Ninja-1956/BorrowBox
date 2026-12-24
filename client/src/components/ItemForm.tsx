@@ -3,7 +3,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { trpc } from "@/lib/trpc";
-import { supabase } from "@/lib/supabase";
+import { sessions } from "@/lib/sessionStore";
 import {
   ArrowLeft,
   X,
@@ -87,6 +87,7 @@ export default function ItemForm({
   onSubmit,
   isSubmitting = false,
 }: ItemFormProps) {
+  const scope = sessions.snapshot();
   const [step, setStep] = useState(1);
   const [data, setData] = useState<ItemFormData>(
     initialData ?? {
@@ -191,20 +192,15 @@ export default function ItemForm({
       setUploading(true);
       setErrors({});
       try {
-        const {
-          data: { session },
-        } = await supabase.auth.getSession();
+        if (!scope?.id) throw new Error("Sign in to upload");
         const body = new FormData();
         body.append("image", file);
-        const result = await fetch("/api/upload", {
+        const result = await scope.fetch("/api/upload", {
           method: "POST",
           body,
-          headers: session
-            ? { Authorization: `Bearer ${session.access_token}` }
-            : {},
         });
         const uploaded = await result.json();
-        if (!result.ok || !uploaded.imageUrl) throw new Error("Upload failed");
+        if (scope !== sessions.snapshot() || !result.ok || !uploaded.imageUrl) throw new Error("Upload failed");
         imageUrl = uploaded.imageUrl;
         update({ imageUrl });
         setFile(undefined);
