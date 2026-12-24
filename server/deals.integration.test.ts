@@ -65,6 +65,72 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     return { sell, buy, third, key, itemId, dealId, deliver, item, deal, seller, buyer, other };
   }
 
+  it("projects session, self, public and admin identities separately", async () => {
+    const { sell, third, seller } = await fixture();
+    const guest = appRouter.createCaller({ user: null } as TrpcContext);
+    expect(await guest.auth.me()).toBeNull();
+    await expect(guest.user.getProfile()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    const keys = (obj: object | null) => Object.keys(obj!).sort();
+    expect(keys(await sell.auth.me())).toEqual(["email", "id", "name", "role"]);
+    expect(keys(await sell.user.getProfile())).toEqual(["email","id","name","role","upiId","upiName","whatsapp","whatsappVerified"]);
+    const profile = await guest.user.getPublicProfileById({ userId: seller.id });
+    expect(keys(profile)).toEqual(["activeListings","completedDealsCount","id","isEmailVerified","joinedAt","name","reviews","trustScore","whatsappVerified"]);
+    await expect(sell.admin.getAllUsers()).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(keys((await third.admin.getAllUsers())[0])).toEqual(["createdAt","email","id","isBanned","name","role","whatsappVerified"]);
+  });
+
+  it("exposes only scoped payment data in participant views", async () => {
+    const { buy, sell, third, itemId, dealId, key, deliver } = await fixture();
+    await deliver();
+    await buy.deals.confirmDelivery(key);
+    await expect(third.deals.getById({id:dealId})).rejects.toMatchObject({code:"FORBIDDEN"});
+    expect(await third.deals.getByItem({itemId})).toEqual([]);
+    const buyer = await buy.deals.getById({id:dealId});
+    expect(buyer.upiQrCode).toContain("am=150.25");
+    expect(Object.keys(buyer).sort()).toEqual(["amount","buyerConfirmed","buyerId","createdAt","disputeCount","id","item","itemId","pinAttempts","pinLockedAt","sellerId","status","upiQrCode","utr"]);
+    const others = [await sell.deals.getById({id:dealId}), ...await buy.deals.getByBuyer(),
+      ...await sell.deals.getBySeller(), ...await buy.deals.getByItem({itemId}), ...await sell.deals.getByItem({itemId})];
+    for (const row of others) {
+      expect(JSON.stringify(row)).not.toMatch(/pinHash|pinEncrypted|pinViewedAt|utrSubmittedAt|upi:\/\/|test@upi/);
+      expect(row.utr).toBeNull();
+    }
+    await expect(sell.deals.getUpiQrCode(key)).rejects.toMatchObject({code:"FORBIDDEN"});
+    await buy.deals.markPaid(key);
+    const utr = String(Date.now()).slice(-12);
+    await buy.deals.submitUtr({...key, utr});
+    expect((await buy.deals.getById({id:dealId})).utr).toBe(utr);
+    expect(JSON.stringify(await sell.deals.getById({id:dealId}))).not.toContain(utr);
+    expect(JSON.stringify(await buy.deals.getByBuyer())).not.toContain(utr);
+  });
+
+  it("requires seller engagement and a verified number on this active deal", async () => {
+    const { buy, sell, third, itemId, seller, key, deliver } = await fixture();
+    const contact = (caller: typeof buy, id = itemId) => caller.user.getProfileById({ userId: seller.id, itemId: id });
+    await sql`UPDATE users SET whatsapp='fixture', "whatsappVerified"=1 WHERE id=${seller.id}`;
+    expect((await contact(buy))?.whatsapp).toBeNull();
+    await deliver();
+    expect((await contact(buy))?.whatsapp).toBe("fixture");
+    expect((await contact(buy, itemId + 1))?.whatsapp).toBeNull();
+    expect((await contact(third))?.whatsapp).toBeNull();
+    expect((await contact(sell))?.whatsapp).toBeNull();
+    expect((await buy.user.getProfileById({userId:seller.id}))?.whatsapp).toBeNull();
+    await sql`UPDATE users SET "whatsappVerified"=0 WHERE id=${seller.id}`;
+    expect((await contact(buy))?.whatsapp).toBeNull();
+    await sql`UPDATE users SET "whatsappVerified"=1 WHERE id=${seller.id}`;
+    await buy.deals.cancel(key);
+    expect((await contact(buy))?.whatsapp).toBeNull();
+  });
+
+  it("omits actor email from deal timelines", async () => {
+    const { buy, sell, third, key, deliver } = await fixture();
+    await deliver();
+    for (const caller of [buy, sell, third]) {
+      const events = await caller.deals.getEvents(key);
+      expect(events[0]).not.toHaveProperty("actorEmail");
+      expect(events[0].actorName).toBe("Seller");
+    }
+  });
+
   it("migrates a fresh database and can re-run migrations", async () => {
     await migrate(drizzle(sql), migrations);
     const tables = await sql`SELECT table_name FROM information_schema.tables WHERE table_schema='public'`;

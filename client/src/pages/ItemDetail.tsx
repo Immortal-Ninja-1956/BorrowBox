@@ -100,8 +100,8 @@ export default function ItemDetail() {
   );
   const { data: authenticatedSellerProfile } =
     trpc.user.getProfileById.useQuery(
-      { userId: item?.sellerId ?? 0 },
-      { enabled: !!item?.sellerId && isAuthenticated }
+      { userId: item?.sellerId ?? 0, itemId },
+      { enabled: !!item?.sellerId && isAuthenticated, staleTime: 0, gcTime: 0 }
     );
   const { data: publicSellerProfile } = trpc.user.getPublicProfileById.useQuery(
     { userId: item?.sellerId ?? 0 },
@@ -366,7 +366,7 @@ export default function ItemDetail() {
                     </DialogContent>
                   </Dialog>
                 )}
-                {(available || existingDeal) && whatsapp && (
+                {existingDeal && existingDeal.status !== "PAID" && whatsapp && (
                   <Button
                     className="flex-1"
                     variant="outline"

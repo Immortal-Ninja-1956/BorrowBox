@@ -1244,6 +1244,24 @@ export async function saveVisionCacheByHash(data: InsertImageVisionCache) {
 
 // ─── Deal Events (Dispute Forensics) ──────────────────────────────────────────
 
+// A buyer can start a deal or dispute unilaterally. Require a seller action too.
+export async function sellerContact(sellerId: number, buyerId: number, itemId: number) {
+  const db = await getDb();
+  if (!db) throw new Error("Database not available");
+  const [row] = await db.select({ number: users.whatsapp })
+    .from(deals)
+    .innerJoin(users, eq(users.id, deals.sellerId))
+    .innerJoin(items, eq(items.id, deals.itemId))
+    .innerJoin(deal_events, eq(deal_events.dealId, deals.id))
+    .where(and(
+      eq(deals.sellerId, sellerId), eq(deals.buyerId, buyerId), eq(deals.itemId, itemId),
+      ne(deals.status, "PAID"), ne(deals.status, "CANCELLED"), isNull(items.deletedAt),
+      eq(users.whatsappVerified, 1), eq(users.isBanned, 0),
+      eq(deal_events.actorId, sellerId), inArray(deal_events.toStatus, ["Contacted", "Shipped", "DELIVERED"]),
+    )).limit(1);
+  return row?.number ?? null;
+}
+
 export async function getDealEventsByDealId(dealId: number) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
@@ -1259,7 +1277,6 @@ export async function getDealEventsByDealId(dealId: number) {
       reason: deal_events.reason,
       timestamp: deal_events.timestamp,
       actorName: actors.name,
-      actorEmail: actors.email,
     })
     .from(deal_events)
     .leftJoin(actors, eq(deal_events.actorId, actors.id))

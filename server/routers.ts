@@ -1,3 +1,5 @@
+import * as view from "./responses";
+import { sellerContact } from "./db";
 import { PublicError, logFailure } from "./_core/errors";
 import { systemRouter } from "./_core/systemRouter";
 import {
@@ -89,8 +91,7 @@ export const appRouter = router({
   auth: router({
     me: publicProcedure.query(opts => {
       if (!opts.ctx.user) return null;
-      const safe = opts.ctx.user;
-      return safe;
+      return view.session.parse(opts.ctx.user);
     }),
     syncSession: publicProcedure
       .input(z.object({ accessToken: z.string() }))
@@ -206,20 +207,19 @@ export const appRouter = router({
     getProfile: protectedProcedure.query(async ({ ctx }) => {
       const user = await getUserById(ctx.user.id);
       if (!user) return null;
-      const safe = user;
-      return safe;
+      return view.self.parse(user);
     }),
 
     getProfileById: protectedProcedure
-      .input(z.object({ userId: z.number() }))
-      .query(async ({ input }) => {
+      .input(z.object({ userId: z.number(), itemId: z.number().int().positive().optional() }))
+      .query(async ({ ctx, input }) => {
         const user = await getUserById(input.userId);
         if (!user) return null;
         const trustScore = await getUserTrustScore(input.userId);
         return {
           id: user.id,
           name: user.name,
-          whatsapp: user.whatsapp,
+          whatsapp: input.itemId ? await sellerContact(user.id, ctx.user.id, input.itemId) : null,
           whatsappVerified: user.whatsappVerified,
           trustScore,
         };
@@ -246,7 +246,7 @@ export const appRouter = router({
         const reviewerMap = new Map(reviewers.map(u => [u.id, u.name]));
         
         const enrichedReviews = reviews.map(r => ({
-          ...r,
+          ...view.publicReview.parse(r),
           reviewerName: reviewerMap.get(r.reviewerId) || "Unknown User"
         }));
 
@@ -258,7 +258,7 @@ export const appRouter = router({
           whatsappVerified: user.whatsappVerified,
           trustScore,
           completedDealsCount,
-          activeListings,
+          activeListings: view.marketplace.array().parse(activeListings),
           reviews: enrichedReviews
         };
       }),
@@ -417,11 +417,11 @@ export const appRouter = router({
         return { success: true, itemId };
       }),
 
-    getById: publicProcedure
+    getById: publicProcedure.output(view.listing.nullable())
       .input(z.object({ id: z.number() }))
       .query(async ({ input }) => await getItemById(input.id)),
 
-    getBySeller: publicProcedure
+    getBySeller: publicProcedure.output(view.listing.array())
       .input(z.object({ sellerId: z.number() }))
       .query(async ({ input }) => await getItemsBySellerId(input.sellerId)),
 
@@ -465,7 +465,7 @@ export const appRouter = router({
         const pagedItems = hasMore ? itemsList.slice(0, limit) : itemsList;
 
         return {
-          items: pagedItems,
+          items: view.marketplace.array().parse(pagedItems),
           nextOffset: hasMore ? offset + limit : null,
         };
       }),
@@ -692,7 +692,7 @@ export const appRouter = router({
             message: "You are not authorized to view this deal.",
           });
         }
-        return deal;
+        return view.detail(deal, ctx.user.id);
       }),
 
     getByItem: protectedProcedure
@@ -710,18 +710,18 @@ export const appRouter = router({
         }
 
         if (ctx.user.id === item.sellerId) {
-          return allDeals;
+          return allDeals.map(view.offer);
         }
 
-        return allDeals.filter(d => d.buyerId === ctx.user.id);
+        return allDeals.filter(d => d.buyerId === ctx.user.id).map(view.offer);
       }),
 
     getBySeller: protectedProcedure.query(
-      async ({ ctx }) => await getDealsBySellerId(ctx.user.id)
+      async ({ ctx }) => (await getDealsBySellerId(ctx.user.id)).map(view.dashboard)
     ),
 
     getByBuyer: protectedProcedure.query(
-      async ({ ctx }) => await getDealsByBuyerId(ctx.user.id)
+      async ({ ctx }) => (await getDealsByBuyerId(ctx.user.id)).map(view.dashboard)
     ),
 
     updateStatus: protectedProcedure
@@ -850,10 +850,8 @@ export const appRouter = router({
         const deal = await getDealById(input.dealId);
         if (!deal)
           throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
-        if (ctx.user.id !== deal.buyerId && ctx.user.id !== deal.sellerId) {
-          throw new PublicError({ code: "FORBIDDEN", message: "Unauthorized" });
-        }
-        return { qrCode: deal.upiQrCode };
+        if (ctx.user.id !== deal.buyerId) throw new PublicError({ code: "FORBIDDEN" });
+        return { qrCode: view.buyerQr(deal) };
       }),
 
     // ─── PIN-based deal completion procedures ─────────────────────────────
@@ -1079,7 +1077,7 @@ export const appRouter = router({
             message: "Not a participant in this deal",
           });
         }
-        return await getReviewsByDealId(input.dealId);
+        return view.participantReview.array().parse(await getReviewsByDealId(input.dealId));
       }),
 
     getByUser: publicProcedure
@@ -1087,12 +1085,12 @@ export const appRouter = router({
       .query(async ({ input }) => {
         const reviews = await getUserReviews(input.userId);
         const trustScore = await getUserTrustScore(input.userId);
-        return { reviews, trustScore };
+        return { reviews: view.publicReview.array().parse(reviews), trustScore };
       }),
   }),
 
   messages: router({
-    getByDealId: protectedProcedure
+    getByDealId: protectedProcedure.output(view.message.array())
       .input(z.object({ dealId: z.number() }))
       .query(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
@@ -1132,7 +1130,7 @@ export const appRouter = router({
     getStats: adminProcedure.query(async () => {
       return await getPlatformStats();
     }),
-    getAllUsers: adminProcedure
+    getAllUsers: adminProcedure.output(view.adminUser.array())
       .input(
         z
           .object({
