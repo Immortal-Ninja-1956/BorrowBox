@@ -20,59 +20,75 @@ import { canCompleteDeal, canParticipantCancel, isDealFrozen, isValidDealTransit
 import { decryptPin } from "./pin";
 
 
-let _client: ReturnType<typeof postgres> | null = null;
-let _db: ReturnType<typeof drizzle> | null = null;
-let _connectionPromise: Promise<ReturnType<typeof drizzle> | null> | null = null;
+import { databaseConfig } from "./databaseConfig";
 
-export async function getDb() {
-  if (_db) return _db;
-  if (!process.env.DATABASE_URL) return null;
+let client: postgres.Sql | undefined;
+let connecting: Promise<ReturnType<typeof drizzle>> | undefined;
 
-  if (!_connectionPromise) {
-    _connectionPromise = (async () => {
-      const isLocal = process.env.DATABASE_URL!.includes("localhost") || process.env.DATABASE_URL!.includes("127.0.0.1");
-      const maxRetries = 3;
-      let attempt = 0;
-
-      while (attempt < maxRetries) {
-        try {
-          const client = postgres(process.env.DATABASE_URL!, { 
-            prepare: false, 
-            ssl: isLocal ? undefined : "require",
-          });
-          // Verify connection
-          await client`SELECT 1`;
-          _client = client;
-          _db = drizzle(client);
-          return _db;
-        } catch (error) {
-          attempt++;
-          logFailure("Database");
-          if (attempt >= maxRetries) {
-            _connectionPromise = null;
-            throw new Error(`Database connection failed after ${maxRetries} attempts`);
-          }
-          await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
-        }
-      }
-      return null;
-    })();
+async function probe(pool: postgres.Sql, timeout: number) {
+  let timer: NodeJS.Timeout | undefined;
+  const query = pool`SELECT 1`;
+  try {
+    await Promise.race([
+      query,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error("Database probe timed out"));
+          query.cancel();
+        }, timeout);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
   }
+}
 
-  return _connectionPromise;
+async function connectDatabase() {
+  const credentials = databaseConfig();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let pool: postgres.Sql | undefined;
+    try {
+      pool = postgres({
+        ...credentials, prepare: false, connect_timeout: 5, idle_timeout: 30,
+        connection: { statement_timeout: 15000, lock_timeout: 5000 },
+        onnotice: () => {},
+      });
+      await probe(pool, 6000);
+      const db = drizzle(pool);
+      client = pool;
+      return db;
+    } catch {
+      await pool?.end({ timeout: 0 }).catch(() => logFailure("Database.close"));
+      logFailure("Database.connect", 503);
+      if (!attempt) await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  }
+  throw new Error("Database unavailable");
+}
+
+export function getDb() {
+  return connecting ??= connectDatabase().catch(error => {
+    connecting = undefined;
+    throw error;
+  });
+}
+
+let checking: Promise<boolean> | undefined;
+
+export function databaseReady() {
+  return checking ??= (async () => {
+    if (!client) return false;
+    await probe(client, 2000);
+    return true;
+  })().catch(() => false).finally(() => { checking = undefined; });
 }
 
 export async function closeDbConnection() {
-  if (_client) {
-    try {
-      await _client.end({ timeout: 5 });
-    } catch (err) {
-      logFailure("Database");
-    }
-    _client = null;
-    _db = null;
-    _connectionPromise = null;
-  }
+  await connecting?.catch(() => {});
+  const pool = client;
+  client = undefined;
+  connecting = undefined;
+  await pool?.end({ timeout: 5 }).catch(() => logFailure("Database.close"));
 }
 
 // ─── Auth ────────────────────────────────────────────────────────────────────

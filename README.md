@@ -39,11 +39,13 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 ### 2. Configure services
 
-Use a development database and Supabase project. [The environment template](.env.example) is a starting point. Add any missing settings below to the root `.env`. Vite embeds `VITE_*` values in the browser bundle, so only use public client values there.
+Use a development database and Supabase project. [The environment template](.env.example) is a starting point. Supply the required settings below to the root `.env`. Vite embeds `VITE_*` values in the browser bundle, so only use public client values there.
 
 | Variable | When it is needed |
 | --- | --- |
 | `DATABASE_URL` | PostgreSQL connection for listings, accounts, deals, Drizzle commands, and database tests. |
+| `DATABASE_CA_FILE` | Optional path to the trusted PostgreSQL CA certificate bundle (PEM). |
+| `TRUST_SINGLE_PROXY` | Enable only behind one trusted ingress that replaces forwarded headers. |
 | `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | Supabase project URL and public anonymous key for the browser and server. Set both before building. |
 | `ACCOUNT_RESERVATION_KEY` | Server only. Use a dedicated, stable 32-byte random key encoded as 64 hex characters for address reservations. Back it up securely before use. |
 | `PIN_ENCRYPTION_KEY` | Deal creation and PIN retrieval. Supply 32 random bytes encoded as 64 hexadecimal characters. |
@@ -62,6 +64,10 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 Enable the sign-in methods you intend to test in Supabase Auth. Configure redirect URLs for the local and deployed origins, including `/login`, `/verify-email` and `/reset-password`. Require real email verification and review the [account migration and session policy](docs/ACCOUNT_LIFECYCLE.md) before enabling access.
 
 ### 3. Prepare PostgreSQL and start the app
+
+Use a single PostgreSQL URL with an explicit user and database. Percent-encode credentials. Remote and production connections require a password and always validate the certificate chain and host against Node's roots or the configured CA. Use the certificate's DNS name. Only exact `localhost` or `127.0.0.1` outside production permits plaintext. Omit query parameters or use `sslmode=verify-full`. Legacy `require` also verifies identity. Only local plaintext accepts `disable`. Setting a CA forces TLS. Drizzle uses the same trust policy.
+
+Startup requires a successful database probe. The server retries initialization once and exits on failure. `system.health` reports liveness. `GET /api/ready` checks PostgreSQL and returns 503 if unavailable. Allow runtime startup parameters for 15-second statement and 5-second lock timeouts. Verify compatibility with your pooler before deployment. No automatic replay of writes.
 
 For a new, empty local database, verify the target of `DATABASE_URL` and run the committed migrations.
 

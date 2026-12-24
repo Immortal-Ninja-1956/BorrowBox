@@ -14,7 +14,7 @@ import { uploadRouter } from "../upload";
 import { transportLimit, failedAuthLimit, clearExpiredLimits } from "./limiter";
 import helmet from "helmet";
 import cors from "cors";
-import { runDistributedGuardedCleanupJob, getDb } from "../db";
+import { runDistributedGuardedCleanupJob, getDb, databaseReady, closeDbConnection } from "../db";
 
 const development = process.env.NODE_ENV === "development";
 const host = development ? "127.0.0.1" : undefined;
@@ -54,6 +54,8 @@ async function startServer() {
   if (process.env.NODE_ENV === "production" && !process.env.FRONTEND_URL) {
     throw new Error("CRITICAL: FRONTEND_URL environment variable must be set in production to secure CORS origin.");
   }
+
+  await getDb();
 
   // Configure CORS policy
   app.use(
@@ -104,6 +106,10 @@ async function startServer() {
   // Only opt into a known, single trusted ingress that replaces forwarding headers.
   if (process.env.TRUST_SINGLE_PROXY === "true") app.set("trust proxy", 1);
   app.use(["/api", "/sitemap.xml"], transportLimit);
+  app.get("/api/ready", async (_req, res) => {
+    const ok = await databaseReady();
+    res.status(ok ? 200 : 503).json({ ok });
+  });
   app.use("/api", failedAuthLimit);
   app.use(express.json({ limit: "1mb" }));
   app.use(express.urlencoded({ limit: "1mb", extended: true }));
@@ -206,7 +212,6 @@ async function startServer() {
     server.close(async () => {
       console.log("[Server] HTTP server closed. Draining database connection...");
       try {
-        const { closeDbConnection } = await import("../db");
         await closeDbConnection();
       } catch (err) {
         logFailure("Server");
@@ -225,4 +230,8 @@ async function startServer() {
   process.on("SIGINT", () => gracefulShutdown("SIGINT"));
 }
 
-startServer().catch(() => logFailure("startup"));
+startServer().catch(async () => {
+  logFailure("startup");
+  await closeDbConnection();
+  process.exit(1);
+});
