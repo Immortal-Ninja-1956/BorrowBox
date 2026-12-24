@@ -18,24 +18,18 @@ import crypto from "crypto";
 import { parseCurrencyAmount } from "../shared/currency";
 import { canCompleteDeal, canParticipantCancel, isDealFrozen, isValidDealTransition } from "../shared/dealLifecycle";
 import { decryptPin, generatePin, verifyPin } from "./pin";
-
-
 import { databaseConfig } from "./databaseConfig";
 
 let client: postgres.Sql | undefined;
 let connecting: Promise<ReturnType<typeof drizzle>> | undefined;
 
-async function probe(pool: postgres.Sql, timeout: number) {
+async function probe(query: Promise<unknown>, timeout: number) {
   let timer: NodeJS.Timeout | undefined;
-  const query = pool`SELECT 1`;
   try {
     await Promise.race([
       query,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          reject(new Error("Database probe timed out"));
-          query.cancel();
-        }, timeout);
+        timer = setTimeout(() => reject(new Error("Database probe timed out")), timeout);
       }),
     ]);
   } finally {
@@ -53,7 +47,7 @@ async function connectDatabase() {
         connection: { statement_timeout: 15000, lock_timeout: 5000 },
         onnotice: () => {},
       });
-      await probe(pool, 6000);
+      await probe(pool`SELECT 1`, 6000);
       const db = drizzle(pool);
       client = pool;
       return db;
@@ -76,17 +70,25 @@ export function getDb() {
 let checking: Promise<boolean> | undefined;
 
 export function databaseReady() {
-  return checking ??= (async () => {
-    if (!client) return false;
-    await probe(client, 2000);
-    return true;
-  })().catch(() => false).finally(() => { checking = undefined; });
+  if (!client) return Promise.resolve(false);
+  if (checking) return checking;
+
+  // Keep returning 503 after a timeout until this query actually settles.
+  // Do not enqueue more work or open a second cancellation connection on
+  // a stalled network. Startup probes instead discard their entire pool.
+  const pool = client;
+  const query = pool`SELECT 1`.finally(() => {
+    if (client === pool) checking = undefined;
+  });
+  checking = probe(query, 2000).then(() => true, () => false);
+  return checking;
 }
 
 export async function closeDbConnection() {
   await connecting?.catch(() => {});
   const pool = client;
   client = undefined;
+  checking = undefined;
   connecting = undefined;
   await pool?.end({ timeout: 5 }).catch(() => logFailure("Database.close"));
 }
@@ -538,7 +540,7 @@ const DEAL_PIN_FAILURE_LIMIT = 3;
 
 export async function confirmDealPin(dealId: number, actorId: number, pin: string) {
   // A rejected guess must commit its counters before the RPC returns an error.
-  const attempts = await withLockedDeal(dealId, async (tx, deal, item) => {
+  const failure = await withLockedDeal(dealId, async (tx, deal, item) => {
     if (deal.sellerId !== actorId) {
       throw new PublicError({ code: "FORBIDDEN", message: "Only the seller can confirm with PIN" });
     }
@@ -562,7 +564,7 @@ export async function confirmDealPin(dealId: number, actorId: number, pin: strin
     if (await verifyPin(pin, deal.pinHash)) {
       await finishSale(tx, deal, item, actorId);
       await tx.delete(user_pin_failures).where(eq(user_pin_failures.userId, actorId));
-      return 0;
+      return null;
     }
 
     const failureCount = (window?.failureCount ?? 0) + 1;
@@ -579,15 +581,17 @@ export async function confirmDealPin(dealId: number, actorId: number, pin: strin
         description: "Global PIN failure limit reached. PIN verification locked until the window resets.",
       });
     }
-    return pinAttempts;
+    return { pinAttempts, failureCount };
   }, actorId);
 
-  if (attempts) {
+  if (failure) {
+    const locked = failure.pinAttempts === DEAL_PIN_FAILURE_LIMIT;
+    const global = failure.failureCount === GLOBAL_PIN_FAILURE_LIMIT;
+    const message = locked ? "PIN is now locked after 3 failed attempts. Raise a dispute to reset."
+      : global ? "Incorrect PIN." : `Incorrect PIN. ${DEAL_PIN_FAILURE_LIMIT - failure.pinAttempts} attempt(s) remaining.`;
     throw new PublicError({
       code: "BAD_REQUEST",
-      message: attempts === DEAL_PIN_FAILURE_LIMIT
-        ? "PIN is now locked after 3 failed attempts. Raise a dispute to reset."
-        : `Incorrect PIN. ${DEAL_PIN_FAILURE_LIMIT - attempts} attempt(s) remaining.`,
+      message: global ? message + " Global PIN limit reached. Try again later." : message,
     });
   }
 }

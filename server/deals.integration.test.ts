@@ -736,6 +736,7 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     await sql`UPDATE user_pin_failures SET "failureCount"=14 WHERE "userId"=${f.seller.id}`;
     const results = await race();
     expect(results.filter(r => r.status === "rejected" && r.reason.code === "TOO_MANY_REQUESTS")).toHaveLength(1);
+    expect(results.some(r => r.status === "rejected" && r.reason.message.includes("Global PIN limit reached"))).toBe(true);
     await expect(f.guess(f.pin)).rejects.toThrow(/Global PIN limit/);
     expect(await f.failures()).toMatchObject({ failureCount: 15, resetAt: reset.resetAt });
     const rows = await sql`SELECT "pinAttempts" FROM deals WHERE "sellerId"=${f.seller.id}`;

@@ -52,7 +52,7 @@ it("bounds stalled startup, shares attempts and closes failed sockets", async ()
     await vi.waitFor(() => expect(sockets.size).toBe(0));
     expect(await databaseReady()).toBe(false);
   } finally {
-    for (const socket of sockets) socket.destroy();
+    sockets.forEach(socket => socket.destroy());
     server.close();
   }
 }, 16000);
