@@ -9,6 +9,7 @@ import {
   integer,
   index,
   uniqueIndex,
+  uuid,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
@@ -22,6 +23,10 @@ export const rejectionStatusEnum = pgEnum("rejection_status", ["PENDING", "APPRO
 
 export const users = pgTable("users", {
   id: serial("id").primaryKey(),
+  providerId: uuid("providerId").unique(),
+  deletedAt: timestamp("deletedAt", { withTimezone: true }),
+  reservedEmail: varchar("reservedEmail", { length: 64 }).unique(),
+  reservationKeyId: varchar("reservationKeyId", { length: 64 }),
   email: varchar("email", { length: 320 }).notNull().unique(),
   name: varchar("name", { length: 255 }).notNull(),
   role: roleEnum("role").default("user").notNull(),
@@ -42,6 +47,15 @@ export const users = pgTable("users", {
   updatedAt: timestamp("updatedAt").defaultNow().$onUpdate(() => new Date()).notNull(),
   lastSignedIn: timestamp("lastSignedIn").defaultNow().notNull(),
   trustScore: decimal("trustScore", { precision: 5, scale: 2 }).default("5.00").notNull(),
+}, table => [
+  uniqueIndex("users_normalized_email").on(sql`lower(btrim(${table.email}))`),
+]);
+
+// A Supabase session can issue many JWTs. Individual JWT expiry cannot
+// determine when a session which failed provider logout will stop refreshing.
+export const revokedSessions = pgTable("revoked_sessions", {
+  sessionHash: varchar("sessionHash", { length: 64 }).primaryKey(),
+  revokedAt: timestamp("revokedAt", { withTimezone: true }).defaultNow().notNull(),
 });
 
 export type User = typeof users.$inferSelect;

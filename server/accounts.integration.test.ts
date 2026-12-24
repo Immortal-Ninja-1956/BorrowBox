@@ -1,0 +1,197 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { drizzle } from "drizzle-orm/postgres-js";
+import { migrate } from "drizzle-orm/postgres-js/migrator";
+import postgres from "postgres";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createContext } from "./_core/context";
+import { hashToken } from "./_core/auth";
+import { appRouter } from "./routers";
+import { closeDbConnection, createDeal, createItem, revokeToken, updateUserProfile, updateUserBanStatus } from "./db";
+import { reservation } from "./accounts";
+
+const { getUser } = vi.hoisted(() => ({ getUser: vi.fn() }));
+vi.mock("@supabase/supabase-js", () => ({ createClient: () => ({ auth: { getUser } }) }));
+const url = process.env.BORROWBOX_TEST_URL;
+
+describe.skipIf(!url)("PostgreSQL authentication and account lifecycle", () => {
+  const database = "borrowbox_accounts_" + randomUUID().replaceAll("-", "");
+  let admin: postgres.Sql;
+  let sql: postgres.Sql;
+  let created = false;
+  const students = new Map<string, string>();
+
+  beforeAll(async () => {
+    const local = new URL(url!);
+    if (local.protocol !== "postgresql:" || local.hostname !== "127.0.0.1" || !local.port ||
+        local.pathname !== "/postgres" || local.search || local.hash) throw new Error("Expected disposable loopback cluster");
+    admin = postgres(local.href, { max: 1 });
+    await admin`CREATE DATABASE ${admin(database)}`;
+    created = true;
+    local.pathname = "/" + database;
+    vi.stubEnv("DATABASE_URL", local.href);
+    sql = postgres(local.href, { onnotice: () => {} });
+    await migrate(drizzle(sql), { migrationsFolder: "./drizzle" });
+  }, 30000);
+
+  afterAll(async () => {
+    await closeDbConnection();
+    await sql?.end();
+    vi.unstubAllEnvs();
+    try {
+      if (created) await admin`DROP DATABASE ${admin(database)}`;
+    } finally { await admin?.end(); }
+  }, 30000);
+
+  beforeEach(async () => {
+    await sql`TRUNCATE users, revoked_sessions, revoked_tokens CASCADE`;
+    vi.stubEnv("ACCOUNT_RESERVATION_KEY", randomBytes(32).toString("hex"));
+    getUser.mockImplementation(async token => {
+      const { sub } = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString());
+      return { data: { user: { id: sub, email: students.get(sub), email_confirmed_at: "2025-02-01T00:00:00Z",
+        user_metadata: { full_name: "Student", role: "admin" } } } };
+    });
+  });
+
+  function session(email = randomUUID() + "@vitstudent.ac.in", sub: string = randomUUID(), session_id = randomUUID()) {
+    students.set(sub, email);
+    const payload = Buffer.from(JSON.stringify({ sub, session_id, exp: 4102444800, nonce: randomUUID() })).toString("base64url");
+    const token = "test." + payload + ".fixture";
+    const login = async () => {
+      const context = await createContext({ req: { headers: { authorization: "Bearer " + token } } } as Parameters<typeof createContext>[0]);
+      const caller = appRouter.createCaller(context);
+      return { caller, user: (await caller.auth.me())! };
+    };
+    return { sub, session_id, email, token, login };
+  }
+
+  it("serializes simultaneous first logins and never accepts metadata privileges", async () => {
+    const first = session();
+    const results = await Promise.all(Array.from({ length: 8 }, first.login));
+    expect(new Set(results.map(r => r.user.id)).size).toBe(1);
+    expect(results[0].user).toEqual({ id: expect.any(Number), role: "user", email: first.email, name: "Student" });
+    expect(await sql`SELECT * FROM users`).toMatchObject([{ providerId: first.sub, isEmailVerified: 1 }]);
+  });
+
+  it("admits only one subject racing for an address and prevents rebinding", async () => {
+    const first = session();
+    const other = session(first.email.toUpperCase());
+    const calls = await Promise.allSettled([first.login(), other.login()]);
+    expect(calls.filter(c => c.status === "fulfilled")).toHaveLength(1);
+    expect(await sql`SELECT id FROM users`).toHaveLength(1);
+    await expect(sql`UPDATE users SET "providerId"=${randomUUID()}`).rejects.toMatchObject({ code: "P0001" });
+    await expect(sql`UPDATE users SET "providerId"=null`).rejects.toMatchObject({ code: "P0001" });
+  });
+
+  it("requires independent legacy mapping and preserves role, links and bans through verified renames", async () => {
+    const owner = session();
+    const [legacy] = await sql`INSERT INTO users(name,email,role) VALUES ('Legacy',${owner.email.toUpperCase()},'admin') RETURNING id`;
+    await sql`INSERT INTO items ("sellerId",title,amount) VALUES (${legacy.id},'Book',1)`;
+    await expect(owner.login()).rejects.toThrow(/review/);
+    await expect(session().login()).rejects.toThrow(/review/);
+    await sql`UPDATE users SET "providerId"=${owner.sub} WHERE id=${legacy.id}`;
+    const { caller } = await owner.login();
+    await expect(caller.user.deleteAccount({ confirm: "DELETE" })).rejects.toThrow(/administrator/);
+    const next = session("new@vitstudent.ac.in", owner.sub);
+    expect((await next.login()).user).toMatchObject({ id: legacy.id, name: "Legacy", email: next.email, role: "admin" });
+    expect(await sql`SELECT "sellerId" FROM items`).toMatchObject([{ sellerId: legacy.id }]);
+    const another = session();
+    await another.login();
+    await expect(session(another.email, owner.sub).login()).rejects.toThrow(/review/);
+    await updateUserBanStatus(legacy.id, 1);
+    await expect(session(owner.email, owner.sub).login()).rejects.toThrow(/banned/);
+    expect((await sql`SELECT email FROM users WHERE id=${legacy.id}`)[0].email).toBe(next.email);
+  });
+
+  it("revokes all rotations of one session, honors old token bans and keeps other devices active", async () => {
+    expect(Object.keys(appRouter._def.procedures)).not.toContain("auth.syncSession");
+    const a = session();
+    const { caller, user } = await a.login();
+    await caller.auth.clearSession();
+    await expect(a.login()).rejects.toThrow(/revoked/);
+    await expect(session(a.email, a.sub, a.session_id).login()).rejects.toThrow(/revoked/);
+    const b = session(a.email, a.sub);
+    expect((await b.login()).user.id).toBe(user.id);
+    await revokeToken(hashToken(b.token), new Date(Date.now() + 60000));
+    await expect(b.login()).rejects.toThrow(/revoked/);
+  });
+
+  it("does not report successful revocation or authorization on dependency failure", async () => {
+    const a = session();
+    vi.stubEnv("ACCOUNT_RESERVATION_KEY", "");
+    await expect(a.login()).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
+    expect(await sql`SELECT id FROM users`).toHaveLength(0);
+    vi.stubEnv("ACCOUNT_RESERVATION_KEY", randomBytes(32).toString("hex"));
+    const { caller } = await a.login();
+    await sql`ALTER TABLE revoked_sessions RENAME TO unavailable`;
+    try {
+      await expect(caller.auth.clearSession()).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
+      await expect(a.login()).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
+    } finally { await sql`ALTER TABLE unavailable RENAME TO revoked_sessions`; }
+  });
+
+  it("blocks unsettled deals for either party, pending reviews and missing confirmation", async () => {
+    const seller = await session().login();
+    const buyer = await session().login();
+    const id = seller.user.id;
+    const itemId = await createItem({ sellerId: id, title: "Book", amount: "10" });
+    await createDeal({ itemId, sellerId: id, buyerId: buyer.user.id, amount: "10" });
+    for (const { caller } of [seller, buyer]) {
+      await expect(caller.user.deleteAccount({ confirm: "DELETE" })).rejects.toThrow(/outstanding/);
+    }
+    await sql`UPDATE deals SET status='CANCELLED'`;
+    await sql`INSERT INTO item_rejections ("userId",title,reason) VALUES (${id},'Book','Fixture')`;
+    await expect(seller.caller.user.deleteAccount({ confirm: "DELETE" })).rejects.toThrow(/pending/);
+    await expect(buyer.caller.user.deleteAccount(undefined as never)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect((await sql`SELECT * FROM items`)[0].deletedAt).toBeNull();
+  });
+
+  it("preserves sales and reviews, retires inventory, scrubs PII and blocks reenrollment across devices", async () => {
+    const a = session();
+    const { user, caller } = await a.login();
+    const buyer = (await session().login()).user;
+    await sql`UPDATE users SET "upiId"='fixture',"upiName"='fixture',whatsapp='fixture',"resetToken"='fixture' WHERE id=${user.id}`;
+    const [sold] = await sql`INSERT INTO items ("sellerId",title,amount,status) VALUES
+      (${user.id},'Sold',5,'SOLD'),(${user.id},'Unsold',2,'OPEN') RETURNING id`;
+    const [deal] = await sql`INSERT INTO deals ("itemId","buyerId","sellerId",amount,status)
+      VALUES (${sold.id},${buyer.id},${user.id},5,'PAID') RETURNING id`;
+    await sql`INSERT INTO reviews ("dealId","reviewerId","revieweeId",rating,role)
+      VALUES (${deal.id},${buyer.id},${user.id},5,'buyer')`;
+    await caller.user.deleteAccount({ confirm: "DELETE" });
+    await updateUserProfile(user.id, { upiName: "stale" });
+    const [deleted] = await sql`SELECT * FROM users WHERE id=${user.id}`;
+    expect(deleted).toMatchObject({ ...reservation(a.email), providerId: a.sub, isBanned: 1, name: "Deleted User",
+      upiId: null, upiName: null, whatsapp: null, resetToken: null, isEmailVerified: 0 });
+    expect(JSON.stringify(deleted)).not.toContain(a.email);
+    expect(await sql`SELECT "deletedAt" IS NOT NULL AS retired FROM items ORDER BY id`).toMatchObject([{ retired: false }, { retired: true }]);
+    expect(await sql`SELECT * FROM reviews`).toMatchObject([{ revieweeId: user.id, dealId: deal.id }]);
+    expect(await sql`SELECT * FROM deals`).toMatchObject([{ status: "PAID", sellerId: user.id }]);
+    await expect(updateUserBanStatus(user.id, 0)).rejects.toThrow();
+    await expect(a.login()).rejects.toThrow(/deleted/);
+    await expect(session(undefined, a.sub).login()).rejects.toThrow(/deleted/);
+    const successor = session(a.email);
+    await expect(successor.login()).rejects.toThrow(/review/);
+    await expect(session(a.email, (await sql`SELECT "providerId" FROM users WHERE id=${buyer.id}`)[0].providerId).login()).rejects.toThrow(/review/);
+    vi.stubEnv("ACCOUNT_RESERVATION_KEY", randomBytes(32).toString("hex"));
+    await expect(successor.login()).rejects.toThrow(/review/);
+    await sql`UPDATE users SET "reservedEmail"=NULL WHERE id=${user.id}`;
+    expect((await successor.login()).user.id).not.toBe(user.id);
+    await expect(a.login()).rejects.toThrow(/deleted/);
+  });
+
+  it("serializes new obligations against deletion and rejects a stale listing submission", async () => {
+    const seller = await session().login();
+    const buyer = await session().login();
+    const sellerId = seller.user.id;
+    const itemId = await createItem({ sellerId, amount: "1", title: "Book" });
+    const result = await Promise.allSettled([
+      seller.caller.user.deleteAccount({ confirm: "DELETE" }),
+      createDeal({ sellerId, buyerId: buyer.user.id, itemId, amount: "1" }),
+    ]);
+    expect(result.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    if (result[1].status === "fulfilled") {
+      await sql`UPDATE deals SET status='CANCELLED'`;
+      await seller.caller.user.deleteAccount({ confirm: "DELETE" });
+    }
+    await expect(createItem({ sellerId, amount: "1", title: "Book" })).rejects.toThrow(/available/);
+  });
+});

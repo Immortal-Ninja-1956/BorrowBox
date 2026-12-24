@@ -1,4 +1,4 @@
-import { PublicError, logFailure } from "./errors";
+import { AuthUnavailable, PublicError, logFailure } from "./errors";
 import { NOT_ADMIN_ERR_MSG, UNAUTHED_ERR_MSG } from "@shared/const";
 import { initTRPC } from "@trpc/server";
 import superjson from "superjson";
@@ -12,7 +12,7 @@ const t = initTRPC.context<TrpcContext>().create({
     const requestId = intentional ? undefined : logFailure("rpc." + type, httpStatus);
     return {
       code: shape.code,
-      message: intentional ? error.message : httpStatus >= 500 ? "Request failed. Please try again." : "Invalid request.",
+      message: intentional || error instanceof AuthUnavailable ? error.message : httpStatus >= 500 ? "Request failed. Please try again." : "Invalid request.",
       data: { code, httpStatus, requestId },
     };
   },

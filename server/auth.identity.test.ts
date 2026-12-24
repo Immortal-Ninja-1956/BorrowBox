@@ -13,8 +13,10 @@ vi.mock("@supabase/supabase-js", () => ({
 }));
 vi.mock("./db", () => ({
   isTokenRevoked: async () => false,
-  getUserByEmail: lookup,
+  isSessionRevoked: async () => false,
 }));
+
+vi.mock("./accounts", () => ({ resolveAccount: lookup }));
 
 const identity = {
   id: randomUUID(),
@@ -50,5 +52,39 @@ it.each([
 ])("rejects invalid provider fields before account lookup (%#)", async fields => {
   getUser.mockResolvedValue({ data: { user: { ...identity, ...fields } }, error: null });
   await expect(authenticateRequest(request)).rejects.toMatchObject({ code: "FORBIDDEN" });
+  expect(lookup).not.toHaveBeenCalled();
+});
+
+it("ignores legacy cookies, but rejects malformed authorization instead of falling back", async () => {
+  const headers = { cookie: "sb-access-token=fixture" };
+  expect(await authenticateRequest({ headers } as Request)).toBeNull();
+  for (const authorization of ["", "Basic abc", "Bearer one two", "Bearer one,two"]) {
+    await expect(authenticateRequest({ headers: { ...headers, authorization } } as Request))
+      .rejects.toMatchObject({ code: "UNAUTHORIZED" });
+  }
+  expect(getUser).not.toHaveBeenCalled();
+});
+
+it("distinguishes invalid tokens from provider failures without leaking provider text", async () => {
+  for (const status of [401, 429, 503]) {
+    getUser.mockResolvedValue({ error: { status, message: "private" } });
+    await expect(authenticateRequest(request)).rejects.toMatchObject({
+      code: status === 401 ? "UNAUTHORIZED" : "SERVICE_UNAVAILABLE",
+      message: expect.not.stringContaining("private"),
+    });
+  }
+  getUser.mockRejectedValue(new Error("private"));
+  await expect(authenticateRequest(request)).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
+  expect(lookup).not.toHaveBeenCalled();
+});
+
+it("rejects mismatched, expired or sessionless verified payloads", async () => {
+  getUser.mockResolvedValue({ data: { user: identity } });
+  const valid = { sub: identity.id, session_id: randomUUID(), exp: 4102444800 };
+  for (const patch of [{ sub: randomUUID() }, { exp: 1 }, { session_id: null }]) {
+    const payload = Buffer.from(JSON.stringify({ ...valid, ...patch })).toString("base64url");
+    await expect(authenticateRequest({ headers: { authorization: "Bearer x." + payload + ".y" } } as Request))
+      .rejects.toMatchObject({ code: "UNAUTHORIZED" });
+  }
   expect(lookup).not.toHaveBeenCalled();
 });

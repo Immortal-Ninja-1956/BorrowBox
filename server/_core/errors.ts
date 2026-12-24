@@ -5,6 +5,19 @@ import type { ErrorRequestHandler } from "express";
 // Only intentionally authored client messages may cross the transport boundary.
 export class PublicError extends TRPCError {}
 
+// Only these fixed, non-diagnostic messages may reach clients on auth outages.
+const authFailures = {
+  verify: "Sign-in service unavailable. Please try again later.",
+  account: "BorrowBox could not open your account. Retry later or contact support.",
+  revoke: "Session revocation could not be confirmed. Please retry sign-out.",
+};
+
+export class AuthUnavailable extends PublicError {
+  constructor(readonly operation: keyof typeof authFailures) {
+    super({ code: "SERVICE_UNAVAILABLE", message: authFailures[operation] });
+  }
+}
+
 export function logFailure(operation: string, status = 500) {
   const requestId = randomUUID();
   console.error({ operation, status, requestId });

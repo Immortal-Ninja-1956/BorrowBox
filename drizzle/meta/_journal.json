@@ -29,6 +29,13 @@
       "when": 1798103990426,
       "tag": "0003_media_assets",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798130952938,
+      "tag": "0004_account_identity",
+      "breakpoints": true
     }
   ]
 }

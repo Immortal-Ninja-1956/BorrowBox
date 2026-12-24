@@ -3,7 +3,7 @@ import { PublicError, logFailure } from "./_core/errors";
 import { eq, desc, and, or, sql, like, ilike, asc, lt, ne, inArray, isNull, gte, lte } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
-import { users, items, deals, reviews, messages, item_reports, revoked_tokens, admin_actions, item_rejections, image_vision_cache, deal_events, user_pin_failures } from "../drizzle/schema";
+import { users, items, deals, reviews, messages, item_reports, revoked_tokens, revokedSessions, admin_actions, item_rejections, image_vision_cache, deal_events, user_pin_failures } from "../drizzle/schema";
 import type {
   InsertUser,
   InsertReview,
@@ -77,28 +77,25 @@ export async function closeDbConnection() {
 
 // ─── Auth ────────────────────────────────────────────────────────────────────
 
-export async function createUser(data: {
-  email: string;
-  name: string;
-}): Promise<number> {
+export async function isSessionRevoked(sessionHash: string) {
   const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  const result = await db.insert(users).values({
-    email: data.email,
-    name: data.name,
-  }).returning({ insertId: users.id });
-  return result[0].insertId;
+  if (!db) throw new Error("Database unavailable");
+  const [revoked] = await db.select().from(revokedSessions)
+    .where(eq(revokedSessions.sessionHash, sessionHash));
+  return !!revoked;
 }
 
-export async function getUserByEmail(email: string) {
+export async function revokeSession(sessionHash: string) {
   const db = await getDb();
-  if (!db) return undefined;
-  const result = await db
-    .select()
-    .from(users)
-    .where(eq(users.email, email))
-    .limit(1);
-  return result.length > 0 ? result[0] : undefined;
+  if (!db) throw new Error("Database unavailable");
+  await db.insert(revokedSessions).values({ sessionHash }).onConflictDoNothing();
+}
+
+async function lockActiveUsers(tx: Transaction, ...ids: number[]) {
+  const active = await tx.select({ id: users.id }).from(users)
+    .where(and(inArray(users.id, ids), isNull(users.deletedAt)))
+    .orderBy(users.id).for("share");
+  if (active.length !== new Set(ids).size) conflict("Account no longer available.");
 }
 
 export async function getUserById(userId: number) {
@@ -139,7 +136,7 @@ export async function updateUserProfile(
   if (data.whatsapp !== undefined) updateData.whatsapp = data.whatsapp;
   if (data.whatsappVerified !== undefined)
     updateData.whatsappVerified = data.whatsappVerified;
-  return await db.update(users).set(updateData).where(eq(users.id, userId));
+  return await db.update(users).set(updateData).where(and(eq(users.id, userId), isNull(users.deletedAt)));
 }
 
 export async function updateUserWhatsAppOtp(
@@ -154,7 +151,7 @@ export async function updateUserWhatsAppOtp(
   return await db
     .update(users)
     .set({ whatsappOtp: otpHash, whatsappOtpExpiresAt: expiresAt })
-    .where(eq(users.id, userId));
+    .where(and(eq(users.id, userId), isNull(users.deletedAt)));
 }
 
 export async function verifyUserWhatsApp(userId: number) {
@@ -163,31 +160,7 @@ export async function verifyUserWhatsApp(userId: number) {
   return await db
     .update(users)
     .set({ whatsappVerified: 1, whatsappOtp: null, whatsappOtpExpiresAt: null })
-    .where(eq(users.id, userId));
-}
-
-export async function anonymizeUser(userId: number) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  return await db
-    .update(users)
-    .set({
-      email: `deleted_user_${userId}@deleted.invalid`,
-      name: "Deleted User",
-      upiId: null,
-      upiName: null,
-      whatsapp: null,
-      whatsappVerified: 0,
-      whatsappOtp: null,
-      whatsappOtpExpiresAt: null,
-      emailOtp: null,
-      emailOtpExpiresAt: null,
-      resetToken: null,
-      resetTokenExpiresAt: null,
-      isBanned: 1,
-      tokenVersion: sql`${users.tokenVersion} + 1`,
-    })
-    .where(eq(users.id, userId));
+    .where(and(eq(users.id, userId), isNull(users.deletedAt)));
 }
 
 export async function updateUserEmailOtp(
@@ -202,15 +175,6 @@ export async function updateUserEmailOtp(
   return await db
     .update(users)
     .set({ emailOtp: otpHash, emailOtpExpiresAt: expiresAt })
-    .where(eq(users.id, userId));
-}
-
-export async function verifyUserEmail(userId: number) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  return await db
-    .update(users)
-    .set({ isEmailVerified: 1, emailOtp: null, emailOtpExpiresAt: null })
     .where(eq(users.id, userId));
 }
 
@@ -229,6 +193,7 @@ export async function createItem(data: {
   if (!db) throw new Error("Database not available");
   const formattedAmount = parseCurrencyAmount(data.amount);
   return db.transaction(async tx => {
+    await lockActiveUsers(tx, data.sellerId);
     if (data.imageUrl) await holdPhoto(tx, data.sellerId, data.imageUrl);
     const result = await tx.insert(items).values({
       sellerId: data.sellerId,
@@ -425,6 +390,7 @@ export async function createDeal(data: {
   if (!db) throw new Error("Database not available");
   const formattedAmount = parseCurrencyAmount(data.amount);
   return db.transaction(async tx => {
+    await lockActiveUsers(tx, data.sellerId, data.buyerId);
     const item = await lockListing(tx, data.itemId);
     if (item.deletedAt || item.status !== "OPEN" || item.sellerId !== data.sellerId ||
         item.amount !== formattedAmount || data.buyerId === item.sellerId) {
@@ -963,7 +929,9 @@ export async function getAllUsersAdmin(options?: { limit?: number; offset?: numb
 export async function updateUserBanStatus(userId: number, isBanned: number) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-  return await db.update(users).set({ isBanned }).where(eq(users.id, userId));
+  const changed = await db.update(users).set({ isBanned })
+    .where(and(eq(users.id, userId), isNull(users.deletedAt))).returning({ id: users.id });
+  if (!changed.length) conflict("Account no longer available.");
 }
 
 export async function getPlatformStats() {
@@ -1078,7 +1046,7 @@ export async function revokeToken(tokenHash: string, expiresAt: Date) {
 
 export async function isTokenRevoked(tokenHash: string): Promise<boolean> {
   const db = await getDb();
-  if (!db) return false;
+  if (!db) throw new Error("Database unavailable");
 
   const result = await db
     .select()
@@ -1129,6 +1097,7 @@ export async function createItemRejection(data: InsertItemRejection) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
   return db.transaction(async tx => {
+    await lockActiveUsers(tx, data.userId);
     if (data.imageUrl) await holdPhoto(tx, data.userId, data.imageUrl, true);
     const [result] = await tx.insert(item_rejections).values(data).returning({ insertId: item_rejections.id });
     return result.insertId;
@@ -1171,6 +1140,7 @@ export async function updateItemRejectionStatus(
   if (!db) throw new Error("Database not available");
   return db.transaction(async tx => {
     const [row] = await tx.select().from(item_rejections).where(eq(item_rejections.id, rejectionId)).for("update");
+    if (status === "PENDING" && row) await lockActiveUsers(tx, row.userId);
     if (status === "PENDING" && row?.imageUrl) await holdReviewPhoto(tx, row.userId, row.imageUrl);
     await tx.update(item_rejections).set({ status }).where(eq(item_rejections.id, rejectionId));
   });
@@ -1190,6 +1160,7 @@ export async function approveRejectionAndCreateItem(rejectionId: number, adminId
     if (!rejection) throw new Error("Rejection record not found");
     if (rejection.status === "APPROVED") throw new Error("Rejection already approved");
 
+    await lockActiveUsers(tx, rejection.userId);
     if (rejection.imageUrl) await holdReviewPhoto(tx, rejection.userId, rejection.imageUrl);
     const itemAmount = rejection.amount ? parseCurrencyAmount(rejection.amount) : "0.00";
 

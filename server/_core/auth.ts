@@ -1,12 +1,13 @@
-import { PublicError, logFailure } from "./errors";
+import { AuthUnavailable, PublicError } from "./errors";
 import { verifiedIdentity } from "./identity";
 import type { Request } from "express";
 import * as db from "../db";
 import type { User } from "../../drizzle/schema";
 import { createClient } from "@supabase/supabase-js";
-import * as cookie from "cookie";
+import { z } from "zod";
+import { resolveAccount } from "../accounts";
 import crypto from "crypto";
-import { TRPCError } from "@trpc/server";
+
 
 // Initialize the Supabase backend client.
 // The anon key is sufficient here — we only need to verify the user's JWT.
@@ -19,97 +20,65 @@ if (!supabaseUrl || !supabaseAnonKey) {
   );
 }
 
-const supabase = createClient(supabaseUrl, supabaseAnonKey);
+const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+  auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  global: { fetch: (input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(8000) }) },
+});
 
 export function hashToken(token: string): string {
   return crypto.createHash("sha256").update(token).digest("hex");
 }
 
+function invalid(): never {
+  throw new PublicError({ code: "UNAUTHORIZED", message: "Invalid or expired session. Sign in again." });
+}
+
+const claims = z.object({
+  sub: z.string().uuid(),
+  session_id: z.string().uuid(),
+  exp: z.number().int(),
+});
+
+// The payload is only used after getUser has verified this exact bearer.
+function verifiedSessionHash(token: string, subject: string) {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) invalid();
+    const jwt = claims.parse(JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")));
+    if (jwt.sub.toLowerCase() !== subject || jwt.exp <= Date.now() / 1000) invalid();
+    return hashToken("session:" + jwt.session_id.toLowerCase());
+  } catch {
+    return invalid();
+  }
+}
+
+export async function authenticateSession(req: Request) {
+  const header = req.headers.authorization;
+  if (header === undefined) return null;
+  const token = /^Bearer ([^\s,]+)$/i.exec(header)?.[1];
+  if (!token) invalid();
+
+  const result = await supabase.auth.getUser(token).catch(() => { throw new AuthUnavailable("verify"); });
+  if (result.error) {
+    if ([400, 401, 403, 404, 422].includes(result.error.status ?? 0)) invalid();
+    throw new AuthUnavailable("verify");
+  }
+  const user = result.data?.user;
+  if (!user) invalid();
+  const { subject, email } = verifiedIdentity(user);
+  const sessionHash = verifiedSessionHash(token, subject);
+  try {
+    if (await db.isTokenRevoked(hashToken(token)) || await db.isSessionRevoked(sessionHash)) {
+      throw new PublicError({ code: "UNAUTHORIZED", message: "Session revoked. Sign in again." });
+    }
+    const account = await resolveAccount(subject, email, user.user_metadata?.full_name);
+    return { user: account, sessionHash };
+  } catch (error) {
+    if (error instanceof PublicError) throw error;
+    throw new AuthUnavailable("account");
+  }
+}
+
 export async function authenticateRequest(req: Request): Promise<User | null> {
-  // 1. Extract Bearer token from either Authorization header or cookie
-  let token: string | undefined;
-
-  // Try extracting from Authorization header first
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith("Bearer ")) {
-    token = authHeader.split(" ")[1];
-  }
-
-  // Fallback: extract from cookie
-  if (!token && req.headers.cookie) {
-    try {
-      const parsedCookies = cookie.parse(req.headers.cookie);
-      token = parsedCookies["sb-access-token"];
-    } catch (err) {
-      logFailure("Auth");
-    }
-  }
-
-
-
-  // If a token is asserted, we MUST verify it. Fail-closed.
-  if (token) {
-    // Check if token has been revoked (e.g., via logout)
-    const tokenHash = hashToken(token);
-    if (await db.isTokenRevoked(tokenHash)) {
-      console.warn("[Auth] Rejected revoked token attempt");
-      throw new PublicError({
-        code: "UNAUTHORIZED",
-        message: "Session token has been revoked",
-      });
-    }
-
-    try {
-      // 2. Verify token with Supabase
-      const {
-        data: { user: authUser },
-        error,
-      } = await supabase.auth.getUser(token);
-
-      if (error || !authUser) {
-        logFailure("auth.verify", 401);
-        throw new PublicError({
-          code: "UNAUTHORIZED",
-          message: "Invalid or expired session token",
-        });
-      }
-
-      const { email: userEmail } = verifiedIdentity(authUser);
-      let user = await db.getUserByEmail(userEmail);
-
-      // 5. Auto-create local record on first sign-in via Supabase.
-      if (!user) {
-        const userId = await db.createUser({
-          email: userEmail,
-          name:
-            authUser.user_metadata?.full_name ||
-            userEmail.split("@")[0],
-        });
-        await db.verifyUserEmail(userId);
-        user = await db.getUserById(userId);
-      }
-
-      // 6. Reject banned users
-      if (!user || user.isBanned === 1) {
-        throw new PublicError({
-          code: "FORBIDDEN",
-          message: "Your account has been banned.",
-        });
-      }
-
-      return user ?? null;
-    } catch (err) {
-      if (err instanceof TRPCError) {
-        throw err;
-      }
-      logFailure("Auth");
-      throw new PublicError({
-        code: "UNAUTHORIZED",
-        message: "Authentication service is currently unavailable.",
-      });
-    }
-  }
-
-  // If no token was asserted, we proceed as guest
-  return null;
+  return (await authenticateSession(req))?.user ?? null;
 }

@@ -310,7 +310,8 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
   it("migrates a fresh database and can re-run migrations", async () => {
     await migrate(drizzle(sql), migrations);
     const tables = await sql`SELECT table_name FROM information_schema.tables WHERE table_schema='public'`;
-    expect(tables).toHaveLength(13);
+    expect(tables).toHaveLength(14);
+    expect(tables.map(t => t.table_name)).toContain("revoked_sessions");
     expect(tables.map(t => t.table_name)).toContain("media_assets");
     const [columns] = await sql`SELECT count(*)::int AS n FROM information_schema.columns
       WHERE table_name='users' AND column_name IN ('whatsappOtp','emailOtp')
@@ -354,6 +355,22 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
       await old.begin(async tx => {
         for (const statement of updates[2].sql) await tx.unsafe(statement);
       });
+      await old`INSERT INTO users (name,email,role) VALUES
+        ('Legacy Admin','Admin@vitstudent.ac.in','admin'),
+        ('Deleted User','deleted_user_3@deleted.invalid','user')`;
+      await old`INSERT INTO reviews ("dealId","reviewerId","revieweeId",rating,role)
+        VALUES (2,2,1,5,'buyer')`;
+      await old.begin(async tx => {
+        for (const statement of updates[3].sql) await tx.unsafe(statement);
+      });
+      const legacy = await old`SELECT * FROM users ORDER BY id`;
+      expect(legacy.map(u => u.providerId)).toEqual([null, null, null]);
+      expect(legacy[1]).toMatchObject({ id: 2, role: "admin", email: "Admin@vitstudent.ac.in" });
+      expect(legacy[2].deletedAt).toBeInstanceOf(Date);
+      expect(legacy[2].isBanned).toBe(1);
+      expect(await old`SELECT r.rating FROM reviews r JOIN deals d ON d.id=r."dealId"
+        JOIN items i ON i.id=d."itemId" WHERE d.status='PAID' AND i."sellerId"=r."revieweeId"`)
+        .toMatchObject([{ rating: 5 }]);
       expect((await old`SELECT "imageUrl" FROM items WHERE id=1`)[0].imageUrl).toBe("legacy.jpg");
       expect(await old`SELECT id FROM media_assets`).toHaveLength(0);
       await expect(old`UPDATE deals SET status='PAID' WHERE id=3`).rejects.toMatchObject({ code: "23505" });
