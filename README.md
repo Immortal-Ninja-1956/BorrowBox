@@ -18,7 +18,7 @@ The screenshots use sample data. Live inventory changes as students post and sel
 
 **List an item.** Select **List an item**, describe its condition, set a price, and review the listing before publishing. The form can suggest a price using previous sales. A listing can have one photo. The server checks the listing text and any supplied image. Administrators can review rejected submissions.
 
-**Arrange a pickup.** Open a listing and select **I’m interested**. Use deal chat or WhatsApp to agree on a meeting. After handover, the seller marks the item delivered and the buyer confirms receipt. When the seller has configured a UPI ID and payee name, the buyer can use the QR code to pay in a UPI app. The buyer reveals the deal PIN and the seller enters it to finish the exchange. BorrowBox records the exchange but does not verify bank settlement. See the [deal lifecycle](ARCHITECTURE.md#deal-lifecycle) for disputes and other completion paths.
+**Arrange a pickup.** Open a listing and select **I’m interested**. Use deal chat to agree on a meeting. Once the seller progresses the deal, the buyer can also use the seller’s verified WhatsApp number until the deal ends. After handover, the seller marks the item delivered and the buyer confirms receipt. When the seller has configured a UPI ID and payee name, the buyer can use the QR code to pay in a UPI app. The buyer reveals the deal PIN and the seller enters it to finish the exchange. BorrowBox records the exchange but does not verify bank settlement. See the [deal lifecycle](ARCHITECTURE.md#deal-lifecycle) for disputes and other completion paths.
 
 ## Run locally
 
@@ -83,11 +83,19 @@ HAVING count(*) > 1;
 
 If any rows appear, stop for manual reconciliation with the participants' payment records. The migration fails on duplicates and never chooses a winner. Allow for write locks during index creation.
 
-- **Tracked migrations.** For a schema matching the recorded `0000` migration, run `pnpm exec drizzle-kit migrate`. [0001](drizzle/0001_align_schema.sql) adds the missing tables, constraints, indexes and columns and widens both OTP fields. [0002](drizzle/0002_one_sale_per_item.sql) limits each listing to one paid deal.
-- **Previous `pnpm db:push` installations.** Direct pushes can leave the migration journal empty. If the schema already matches `0001` exactly, apply only the reviewed `0002` SQL in a transaction. Verify the index and record the applied version in the deployment history. Establish a reviewed migration baseline before switching to the tracked migrator. Replaying `0000` over existing tables will fail.
+- **Tracked migrations.** For a schema matching the recorded `0000` migration, run `pnpm exec drizzle-kit migrate`. [0001](drizzle/0001_align_schema.sql) adds the missing tables, constraints, indexes and columns and widens both OTP fields. [0002](drizzle/0002_one_sale_per_item.sql) limits each listing to one paid deal. [0003](drizzle/0003_media_assets.sql) adds the photo registry. For an installation already tracked through `0002`, the migrator applies only `0003`.
+- **Previous `pnpm db:push` installations.** Direct pushes can leave the migration journal empty. If the schema already matches `0001` exactly, apply the reviewed `0002` and `0003` SQL in order in a transaction. For an exact `0002` schema without the registry, apply only `0003`. Verify the index and record the applied version in the deployment history. Establish a reviewed migration baseline before switching to the tracked migrator. Replaying `0000` over existing tables will fail.
 - **Other schema differences.** Stop and compare the database with [the schema](drizzle/schema.ts) and snapshots. Review a specific reconciliation plan before applying changes.
 
 Verify the partial unique index `deals_one_paid_per_item` and the application version together before resuming writes. For rollback, pause writes and keep the additive schema and sale index in place. The earlier application lacks the transaction fixes. A schema reversal requires a reviewed restore or forward repair that preserves intervening sales, event history and longer OTP values.
+
+### Photo storage and upgrades
+
+Install the frozen dependencies with native Sharp support for the target platform. Apply the registry migration before starting the updated app. Keep the local `uploads/` directory on a persistent shared volume or configure Cloudinary. Keep the same storage namespace available for cleanup. Existing photos stay on their original listings and require no backfill.
+
+Submit one still JPEG, PNG, GIF or WebP file in the `image` field with a declared request length. The file limit is 5 MiB plus up to 64 KiB of multipart framing. Photos must fit within 8192 pixels per side and 20 megapixels overall. The server normalizes them to WebP and checks the pixels before storage. Submit the returned `mediaId` with the listing. Remove a photo by sending an empty `imageUrl` without a media ID.
+
+The service preserves photos linked to listings or pending reviews. A periodic job removes up to 50 registered, unused photos per pass after at least 24 hours. For an application rollback, pause uploads and cleanup, retain the registry and storage together, and verify compatibility on a restored copy before resuming writes.
 
 ## Development checks
 
@@ -116,7 +124,7 @@ After deployment, open [the marketplace](https://borrowbox-last.onrender.com/mar
 | --- | --- |
 | Listings fail to load | Check the response for `items.getAll`, the Express process, and PostgreSQL connectivity. An empty result is a successful query with no matches. |
 | Sign-in returns to the guest view | Check the student email domain, Supabase project settings, and the redirect origin. Rebuild after changing browser environment variables. |
-| A photo uploads but the listing fails | Storage and moderation run separately. Check the Vision configuration and rejection reason. The upload endpoint accepts JPEG, PNG, GIF, and WebP with a 5 MiB request limit. |
+| A photo uploads but the listing fails | Check the listing requirements and review status. For an upload error, check the image limits, Vision and storage configuration, and the request ID in server logs. |
 | A second listing requires WhatsApp verification | The server limits unverified sellers to one non-deleted listing. The current OTP sender simulates delivery in development. Production delivery still needs a messaging provider. |
 | The UPI code is missing | Check buyer confirmation, the seller’s UPI ID and payee name, and the deal tag secret. |
 

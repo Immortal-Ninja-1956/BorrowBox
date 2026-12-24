@@ -14,7 +14,7 @@ flowchart LR
     App --> API["tRPC procedures"]
     App --> Upload["Multer"]
     Upload --> Media["Cloudinary or local uploads"]
-    API -->|Photo checks| Vision["Google Cloud Vision"]
+    Upload -->|Photo checks| Vision["Google Cloud Vision"]
     API --> Data["Drizzle ORM"]
     App --> Cleanup["Scheduled deal cleanup"]
     Cleanup --> Data
@@ -42,9 +42,9 @@ flowchart LR
 
 ## Authentication and permissions
 
-1. [The browser client](client/src/lib/supabase.ts) persists the Supabase session in local storage. The tRPC fetch wrapper reads the session, adds its access token as a bearer token when available, and includes same-origin credentials.
+1. [The browser client](client/src/lib/supabase.ts) persists the Supabase session in local storage. The [session store](client/src/lib/sessionStore.ts) binds API requests to the active identity. Ordinary browser requests use its bearer token and omit cookies. Switching accounts replaces both providers and clears cached queries, mutations and private component state.
 2. [Request authentication](server/_core/auth.ts) checks the authorization header first and then the `sb-access-token` cookie. The server checks token revocation, asks Supabase for the user, enforces the `@vitstudent.ac.in` suffix, and checks the local account and ban status.
-3. [Context creation](server/_core/context.ts) supplies the request, response, and user to tRPC. [Procedure middleware](server/_core/trpc.ts) distinguishes public, signed-in, and admin operations. Individual procedures check ownership or deal participation.
+3. [Context creation](server/_core/context.ts) supplies the request, response, and user to tRPC. [Procedure middleware](server/_core/trpc.ts) distinguishes public, signed-in, and admin operations. Individual procedures check ownership or deal participation. [Response schemas](server/responses.ts) project session, profile and transaction data for each view. Unexpected errors carry a request ID for matching sanitized server logs.
 4. [useAuth](client/src/_core/hooks/useAuth.ts) waits for a session before querying `auth.me`. The `auth` router also exposes `syncSession` and `clearSession` for the server cookie and logout flow.
 
 The VIT Chennai label describes the intended community. Access checks use the student email domain. The listing query has no separate campus or distance filter.
@@ -92,9 +92,9 @@ The schema declares a GIN index for full-text search plus indexes for status, ca
 
 ## Listing publication and moderation
 
-1. [The upload route](server/upload.ts) authenticates the request and receives a single multipart field named `image`. It checks request size, extension, MIME type, and file signature. [Storage](server/storage.ts) returns a Cloudinary URL when configured. Otherwise the upload route writes to `uploads/` and returns a relative URL.
-2. The client sends the optional image URL with the listing fields. [The items router](server/routers.ts) runs [text moderation](server/moderation.ts) and checks supplied photos through [Vision](server/vision.ts). A successful upload only establishes that storage succeeded.
-3. The photo checker hashes the image bytes and checks an in-memory cache followed by `image_vision_cache` before calling Google Cloud Vision. Rejected submissions can enter `item_rejections` for admin review. Reports against published items use `item_reports`.
+1. [The upload route](server/upload.ts) authenticates and bounds a single multipart photo. Sharp verifies the still image, applies orientation, removes metadata and produces WebP. [Vision](server/vision.ts) checks those bytes using the hash caches and Google Cloud Vision. If moderation is unavailable, the upload stops.
+2. [The registry](server/media.ts) records the owner, generated storage key and decision. [Storage](server/storage.ts) writes the normalized photo locally or to Cloudinary. The browser uses the returned ID for attachment. The API also recognizes the exact registered URL for older clients. Legacy references can remain on the same listing.
+3. The listing procedure checks ownership and text moderation. Listing and review writes lock the media record before attachment. Pending reviews retain rejected photos. The cleanup job checks references under lock before claiming unused files and retries failed removals. Reports against published items use `item_reports`.
 4. On creation, a seller without WhatsApp verification can have one non-deleted listing. The OTP procedure stores a hash and ten-minute expiry. Development prints a simulated message. The production branch logs an event but does not send a WhatsApp message.
 5. Price suggestions use the median of historical matches. The query starts with title and category, then tries title alone and finally category alone. The seller chooses whether to use the suggestion.
 
@@ -134,7 +134,7 @@ sequenceDiagram
 | Area | Tables | Representative procedures |
 | --- | --- | --- |
 | Accounts and sessions | `users`, `revoked_tokens` | `auth.me`, `auth.clearSession`, `user.getProfile`, `user.updateProfile` |
-| Listings | `items`, `image_vision_cache` | `items.getAll`, `items.getById`, `items.getPriceSuggestion`, `items.create`, `items.update`, `items.delete` |
+| Listings | `items`, `media_assets`, `image_vision_cache` | `items.getAll`, `items.getById`, `items.getPriceSuggestion`, `items.create`, `items.update`, `items.delete` |
 | Exchanges | `deals`, `deal_events`, `user_pin_failures` | `deals.create`, `deals.updateStatus`, `deals.getEvents`, `deals.confirmDelivery`, `deals.raiseDispute` |
 | Chat and reputation | `messages`, `reviews` | `messages.getByDealId`, `messages.send`, `reviews.create`, `reviews.getByUser` |
 | Moderation | `item_reports`, `item_rejections`, `admin_actions` | `items.report`, `admin.getReports`, `admin.getRejections`, `admin.approveRejection`, `admin.getAuditLogs` |
