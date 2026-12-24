@@ -15,7 +15,7 @@ installSessionListener();
 function SessionRoot() {
   const scope = useSyncExternalStore(sessions.subscribe, sessions.snapshot);
   const client = useMemo(() => scope && trpc.createClient({
-    links: [httpBatchLink({ url: "/api/trpc", transformer: superjson, fetch: scope.fetch })],
+    links: [httpBatchLink({ maxItems: 20, url: "/api/trpc", transformer: superjson, fetch: scope.fetch })],
   }), [scope]);
   if (!scope || !client) return null;
   return (

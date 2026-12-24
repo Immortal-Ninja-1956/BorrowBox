@@ -310,7 +310,7 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
   it("migrates a fresh database and can re-run migrations", async () => {
     await migrate(drizzle(sql), migrations);
     const tables = await sql`SELECT table_name FROM information_schema.tables WHERE table_schema='public'`;
-    expect(tables).toHaveLength(14);
+    expect(tables).toHaveLength(15);
     expect(tables.map(t => t.table_name)).toContain("revoked_sessions");
     expect(tables.map(t => t.table_name)).toContain("media_assets");
     const [columns] = await sql`SELECT count(*)::int AS n FROM information_schema.columns
@@ -364,6 +364,7 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
       await old.begin(async tx => {
         for (const statement of updates[3].sql) await tx.unsafe(statement);
       });
+      for (const statement of updates[4].sql) await old.unsafe(statement);
       const legacy = await old`SELECT * FROM users ORDER BY id`;
       expect(legacy.map(u => u.providerId)).toEqual([null, null, null]);
       expect(legacy[1]).toMatchObject({ id: 2, role: "admin", email: "Admin@vitstudent.ac.in" });

@@ -1,3 +1,4 @@
+vi.mock("./_core/limiter", () => ({ chargeProcedure: vi.fn() }));
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { appRouter } from "./routers";
 import * as db from "./db";

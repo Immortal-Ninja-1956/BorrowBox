@@ -279,3 +279,9 @@ export const mediaAssets = pgTable("media_assets", {
 }, table => [index("media_cleanup_idx").on(table.unusedSince)]);
 
 export type MediaAsset = typeof mediaAssets.$inferSelect;
+
+export const operationLimits = pgTable("operation_limits", {
+  bucket: text("bucket").primaryKey(),
+  hits: integer("hits").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, table => [index("operation_limits_expiry").on(table.expiresAt)]);

@@ -1,3 +1,4 @@
+import { chargeProcedure } from "./limiter";
 import { AuthUnavailable, PublicError, logFailure } from "./errors";
 import { NOT_ADMIN_ERR_MSG, UNAUTHED_ERR_MSG } from "@shared/const";
 import { initTRPC } from "@trpc/server";
@@ -19,7 +20,12 @@ const t = initTRPC.context<TrpcContext>().create({
 });
 
 export const router = t.router;
-export const publicProcedure = t.procedure;
+const quota = t.middleware(async ({ ctx, path, type, next }) => {
+  await chargeProcedure(ctx, path, type);
+  return next();
+});
+
+export const publicProcedure = t.procedure.use(quota);
 
 const requireUser = t.middleware(async opts => {
   const { ctx, next } = opts;
@@ -36,7 +42,7 @@ const requireUser = t.middleware(async opts => {
   });
 });
 
-export const protectedProcedure = t.procedure.use(requireUser);
+export const protectedProcedure = t.procedure.use(requireUser).use(quota);
 
 export const adminProcedure = t.procedure.use(
   t.middleware(async opts => {
@@ -53,4 +59,4 @@ export const adminProcedure = t.procedure.use(
       },
     });
   })
-);
+).use(quota);

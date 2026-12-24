@@ -1,3 +1,4 @@
+import { chargeUpload, clearExpiredLimits, failedAuthLimit, transportLimit } from "./_core/limiter";
 import { randomBytes, randomUUID } from "node:crypto";
 import express from "express";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
@@ -45,9 +46,9 @@ describe.skipIf(!url)("PostgreSQL authentication and account lifecycle", () => {
   }, 30000);
 
   beforeEach(async () => {
-    await sql`TRUNCATE users, revoked_sessions, revoked_tokens CASCADE`;
+    await sql`TRUNCATE operation_limits, users, revoked_sessions, revoked_tokens CASCADE`;
     vi.stubEnv("ACCOUNT_RESERVATION_KEY", randomBytes(32).toString("hex"));
-    getUser.mockImplementation(async token => {
+    getUser.mockReset().mockImplementation(async token => {
       const { sub } = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString());
       return { data: { user: { id: sub, email: students.get(sub), email_confirmed_at: "2025-02-01T00:00:00Z",
         user_metadata: { full_name: "Student", role: "admin" } } } };
@@ -65,6 +66,73 @@ describe.skipIf(!url)("PostgreSQL authentication and account lifecycle", () => {
     };
     return { sub, session_id, email, token, login };
   }
+
+  it("charges single and mixed batch calls equally across sessions and isolates peers on one IP", async () => {
+    const app = express().use(transportLimit, failedAuthLimit);
+    app.use("/api/trpc", createExpressMiddleware({ router: appRouter, createContext }));
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise<void>(resolve => server.once("listening", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Expected loopback port");
+      const api = "http://127.0.0.1:" + address.port + "/api/trpc/";
+      const a = session();
+      const b = session();
+      const report = "items.report";
+      const post = async (token: string, paths = [report]) => {
+        const inputs = paths.map(path => ({ json: path === report
+          ? { itemId: -1, reason: "fixture", userId: 9876 } : { dealId: -1 } }));
+        const batch = paths.length > 1;
+        const response = await fetch(api + paths.join(",") + (batch ? "?batch=1" : ""), {
+          method: "POST", headers: {
+            "content-type": "application/json", "x-forwarded-for": "203.0.113.9",
+            ...(token ? { authorization: "Bearer " + token } : {}),
+          },
+          body: JSON.stringify(batch ? { ...inputs } : inputs[0]),
+        });
+        const payload = await response.json();
+        return (batch ? payload : [payload]).map((row: any) => row.error.json.data.code);
+      };
+      expect(await post("")).toEqual(["UNAUTHORIZED"]);
+      getUser.mockResolvedValueOnce({ error: { status: 401 } });
+      expect(await post(a.token)).toEqual(["UNAUTHORIZED"]);
+      expect(await sql`SELECT * FROM operation_limits`).toHaveLength(0);
+      expect(await post(a.token)).toEqual(["NOT_FOUND"]);
+      const codes = await post(a.token, [report, "deals.raiseDispute", report, report, report, report]);
+      expect(codes[1]).toEqual("NOT_FOUND");
+      expect(codes.filter((code: string) => code === "TOO_MANY_REQUESTS")).toHaveLength(1);
+      expect(await post(session(a.email, a.sub).token)).toEqual(["TOO_MANY_REQUESTS"]);
+      expect(await post(b.token)).toEqual(["NOT_FOUND"]);
+      const calls = getUser.mock.calls.length;
+      expect(new Set(await post(b.token, Array(21).fill(report)))).toEqual(new Set(["BAD_REQUEST"]));
+      expect(getUser).toHaveBeenCalledTimes(calls);
+      expect(await sql`SELECT hits FROM operation_limits WHERE bucket LIKE 'items.report:%' ORDER BY hits`)
+        .toMatchObject([{ hits: 1 }, { hits: 5 }]);
+    } finally { server.close(); }
+  });
+
+  it("serializes upload quota admission, survives reconnect and resets only after expiry", async () => {
+    const { user } = await session().login();
+    const attempt = () => chargeUpload(user.id);
+    const results = await Promise.allSettled(Array.from({ length: 25 }, attempt));
+    expect(results.filter(result => result.status === "fulfilled")).toHaveLength(8);
+    await closeDbConnection();
+    await expect(attempt()).rejects.toMatchObject({ code: "TOO_MANY_REQUESTS" });
+    await sql`UPDATE operation_limits SET expires_at=now() WHERE bucket LIKE 'upload:%'`;
+    await attempt();
+    await sql`UPDATE operation_limits SET expires_at=now() WHERE bucket LIKE 'auth.me:%'`;
+    await clearExpiredLimits();
+    expect(await sql`SELECT hits FROM operation_limits`).toMatchObject([{ hits: 1 }]);
+  });
+
+  it("fails closed before sensitive writes when quota storage fails", async () => {
+    const { caller, user } = await session().login();
+    await sql`ALTER TABLE operation_limits RENAME TO offline_limits`;
+    try {
+      await expect(caller.user.updateProfile({ upiName: "blocked" })).rejects.toThrow();
+      expect((await sql`SELECT "upiName" FROM users WHERE id=${user.id}`)[0].upiName).toBeNull();
+    } finally { await sql`ALTER TABLE offline_limits RENAME TO operation_limits`; }
+  });
 
   it("enforces authorization and revocation through the actual Express batch transport", async () => {
     const app = express();

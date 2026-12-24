@@ -1,255 +1,103 @@
-import { rateLimit, ipKeyGenerator } from "express-rate-limit";
+import { createHash } from "node:crypto";
+import { sql } from "drizzle-orm";
+import { ipKeyGenerator, rateLimit } from "express-rate-limit";
+import type { TrpcContext } from "./context";
+import { PublicError } from "./errors";
+import { getDb } from "../db";
 
-export const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  limit: 5, // Limit each IP to 5 requests per windowMs
+// A coarse, per-process guard before parsing bodies or calling the identity
+// provider. Campus NATs share this ceiling, never an authenticated quota.
+export const transportLimit = rateLimit({
+  windowMs: 60_000,
+  limit: 1800,
   standardHeaders: "draft-7",
   legacyHeaders: false,
-  message: {
-    error: {
-      message: "Too many login attempts. Please try again after 15 minutes.",
-      code: -32005,
-      data: {
-        code: "TOO_MANY_REQUESTS",
-        httpStatus: 429,
-      },
-    },
-  },
-  handler: (req, res, next, options) => {
-    res.status(options.statusCode).json(options.message);
-  },
+  keyGenerator: req => ipKeyGenerator(req.ip ?? req.socket.remoteAddress ?? "unknown"),
+  message: { error: "Too many requests from this network. Retry in a minute." },
 });
 
-export const pinVerifyLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000, // 1 hour
-  limit: 5, // 5 attempts per hour per IP
-  keyGenerator: (req) => `${ipKeyGenerator(req.ip || "127.0.0.1")}-pin`,
-  standardHeaders: "draft-7",
+// Invalid credentials have no verified subject. Count failed bearer requests
+// separately, without trusting a claimed subject or charging successful logins.
+export const failedAuthLimit = rateLimit({
+  windowMs: 60_000,
+  limit: 120,
+  skip: req => !req.headers.authorization,
+  keyGenerator: req => ipKeyGenerator(req.ip ?? req.socket.remoteAddress ?? "unknown"),
+  skipSuccessfulRequests: true,
+  requestWasSuccessful: (_req, res) => res.statusCode !== 401,
   legacyHeaders: false,
-  message: {
-    error: {
-      message: "Too many PIN attempts. Please try again after 1 hour.",
-      code: -32005,
-      data: {
-        code: "TOO_MANY_REQUESTS",
-        httpStatus: 429,
-      },
-    },
-  },
-  handler: (req, res, next, options) => {
-    res.status(options.statusCode).json(options.message);
-  },
+  message: { error: "Too many failed sign-ins. Retry in one minute." },
 });
 
-export const otpLimiter = rateLimit({
-  windowMs: 10 * 60 * 1000, // 10 minutes
-  limit: 3, // 3 attempts per 10 minutes per IP
-  keyGenerator: (req) => `${ipKeyGenerator(req.ip || "127.0.0.1")}-otp`,
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  message: {
-    error: {
-      message: "Too many OTP requests. Please try again after 10 minutes.",
-      code: -32005,
-      data: {
-        code: "TOO_MANY_REQUESTS",
-        httpStatus: 429,
-      },
-    },
-  },
-  handler: (req, res, next, options) => {
-    res.status(options.statusCode).json(options.message);
-  },
-});
+const minute = 60;
+const hour = 60 * minute;
+type Policy = readonly [limit: number, seconds: number];
+const policies: Record<string, Policy> = {
+  "auth.me": [120, minute],
+  "auth.clearSession": [20, minute],
+  "user.updateProfile": [20, hour],
+  "user.deleteAccount": [5, hour],
+  "user.sendWhatsAppOtp": [3, 10 * minute],
+  "user.verifyWhatsAppOtp": [10, 10 * minute],
+  "user.getPublicProfileById": [30, minute],
+  "user.getProfileById": [60, minute],
+  "items.create": [5, hour],
+  "items.update": [10, hour],
+  "items.report": [5, hour],
+  "deals.create": [20, 24 * hour],
+  "deals.confirmWithPin": [5, hour],
+  "deals.getMyDealPin": [30, hour],
+  "deals.getUpiQrCode": [60, hour],
+  "deals.submitUtr": [10, hour],
+  "deals.raiseDispute": [3, hour],
+  "messages.send": [30, minute],
+  "reviews.create": [5, hour],
+  "admin.recomputeTrustScores": [3, hour],
+  "system.notifyOwner": [10, hour],
+};
 
-// Extract user ID from a Bearer JWT without verifying — only used as a rate-limit key.
-// A full cryptographic verification happens inside the upload handler itself.
-function extractUserIdFromBearer(req: any, prefix: string): string {
-  try {
-    const auth = req.headers?.authorization as string | undefined;
-    if (auth?.startsWith("Bearer ")) {
-      const payload = JSON.parse(
-        Buffer.from(auth.split(".")[1], "base64").toString("utf-8")
-      );
-      if (payload?.sub) return `${prefix}-user-${payload.sub}`;
-    }
-  } catch {
-    // fall through to IP
+// The first admitted request starts the window. A conflicting writer waits
+// for the row and rechecks the condition. Rejections never extend the window.
+export async function charge(bucket: string, [limit, seconds]: Policy) {
+  const db = await getDb();
+  if (!db) throw new Error("Quota storage unavailable");
+  const rows = await db.execute(sql`
+    INSERT INTO operation_limits AS q (bucket, hits, expires_at)
+    VALUES (${bucket}, 1, statement_timestamp() + ${seconds}::integer * interval '1 second')
+    ON CONFLICT (bucket) DO UPDATE SET
+      hits = CASE WHEN q.expires_at <= statement_timestamp() THEN 1 ELSE q.hits + 1 END,
+      expires_at = CASE WHEN q.expires_at <= statement_timestamp()
+        THEN excluded.expires_at ELSE q.expires_at END
+    WHERE q.expires_at <= statement_timestamp() OR q.hits < ${limit}
+    RETURNING hits`);
+  if (!rows.length) {
+    throw new PublicError({
+      code: "TOO_MANY_REQUESTS",
+      message: `Limit reached. Try again in ${seconds / minute} min.`,
+    });
   }
-  return `${prefix}-ip-${ipKeyGenerator(req.ip || "127.0.0.1")}`;
 }
 
-export const uploadLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000, // 1 hour
-  limit: 8, // 8 uploads per hour per user
-  keyGenerator: (req) => extractUserIdFromBearer(req, "upload"),
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  message: { error: "Too many uploads. Please wait 1 hour before uploading again." },
-  handler: (req, res, _next, options) => {
-    res.status(options.statusCode).json(options.message);
-  },
-});
+export async function chargeProcedure(ctx: TrpcContext, path: string, type: string) {
+  if (path === "system.health") return;
+  if (path === "auth.clearSession") {
+    if (ctx.sessionHash) await charge("logout:" + ctx.sessionHash, policies[path]);
+    return;
+  }
+  if (!ctx.user) {
+    const address = ipKeyGenerator(ctx.req?.ip ?? ctx.req?.socket?.remoteAddress ?? "unknown");
+    const network = createHash("sha256").update(address).digest("hex");
+    return charge(path + ":network:" + network, [path === "user.getPublicProfileById" ? 300 : 1200, minute]);
+  }
+  const policy = policies[path] ?? (type === "mutation" ? [60, minute] : [240, minute]);
+  await charge(path + ":account:" + ctx.user.id, policy);
+}
 
-export const createItemLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000, // 1 hour
-  limit: 5, // 5 new listings or edits per hour per user
-  keyGenerator: (req) => extractUserIdFromBearer(req, "create-item"),
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  message: {
-    error: {
-      message: "Too many listings created or updated. Please wait an hour.",
-      code: -32005,
-      data: { code: "TOO_MANY_REQUESTS", httpStatus: 429 },
-    },
-  },
-  handler: (req, res, _next, options) => {
-    res.status(options.statusCode).json(options.message);
-  },
-});
+export function chargeUpload(id: number) {
+  return charge("upload:account:" + id, [8, hour]);
+}
 
-export const updateItemLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000, // 1 hour
-  limit: 10, // 10 edits per hour per user
-  keyGenerator: (req) => extractUserIdFromBearer(req, "update-item"),
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  message: {
-    error: {
-      message: "Too many edits. Please wait an hour.",
-      code: -32005,
-      data: { code: "TOO_MANY_REQUESTS", httpStatus: 429 },
-    },
-  },
-  handler: (req, res, _next, options) => {
-    res.status(options.statusCode).json(options.message);
-  },
-});
-
-export const reportLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000, // 1 hour
-  limit: 5, // 5 reports per hour per user
-  keyGenerator: (req) => extractUserIdFromBearer(req, "report"),
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  message: {
-    error: {
-      message: "Too many reports submitted. Please wait an hour.",
-      code: -32005,
-      data: { code: "TOO_MANY_REQUESTS", httpStatus: 429 },
-    },
-  },
-  handler: (req, res, _next, options) => {
-    res.status(options.statusCode).json(options.message);
-  },
-});
-
-export const createDealLimiter = rateLimit({
-  windowMs: 24 * 60 * 60 * 1000, // 1 day
-  limit: 20, // 20 deals per day per user
-  keyGenerator: (req) => extractUserIdFromBearer(req, "create-deal"),
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  message: {
-    error: {
-      message: "Too many deals created. Please wait 24 hours.",
-      code: -32005,
-      data: { code: "TOO_MANY_REQUESTS", httpStatus: 429 },
-    },
-  },
-  handler: (req, res, _next, options) => {
-    res.status(options.statusCode).json(options.message);
-  },
-});
-
-export const messageLimiter = rateLimit({
-  windowMs: 60 * 1000, // 1 minute
-  limit: 30, // 30 messages per minute per user
-  keyGenerator: (req) => extractUserIdFromBearer(req, "message"),
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  message: {
-    error: {
-      message: "Too many messages sent. Please slow down.",
-      code: -32005,
-      data: { code: "TOO_MANY_REQUESTS", httpStatus: 429 },
-    },
-  },
-  handler: (req, res, _next, options) => {
-    res.status(options.statusCode).json(options.message);
-  },
-});
-
-export const registerLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000, // 1 hour
-  limit: 3, // 3 registrations per hour per IP
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  message: {
-    error: {
-      message: "Too many registrations from this IP. Please try again after 1 hour.",
-      code: -32005,
-      data: {
-        code: "TOO_MANY_REQUESTS",
-        httpStatus: 429,
-      },
-    },
-  },
-  handler: (req, res, next, options) => {
-    res.status(options.statusCode).json(options.message);
-  },
-});
-
-export const reviewLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000, // 1 hour
-  limit: 5, // 5 reviews per hour per user
-  keyGenerator: (req) => extractUserIdFromBearer(req, "review"),
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  message: {
-    error: {
-      message: "Too many reviews submitted. Please wait an hour.",
-      code: -32005,
-      data: { code: "TOO_MANY_REQUESTS", httpStatus: 429 },
-    },
-  },
-  handler: (req, res, _next, options) => {
-    res.status(options.statusCode).json(options.message);
-  },
-});
-
-export const disputeLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000, // 1 hour
-  limit: 3, // 3 disputes per hour per user
-  keyGenerator: (req) => extractUserIdFromBearer(req, "dispute"),
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  message: {
-    error: {
-      message: "Too many dispute requests. Please wait an hour before raising another dispute.",
-      code: -32005,
-      data: { code: "TOO_MANY_REQUESTS", httpStatus: 429 },
-    },
-  },
-  handler: (req, res, _next, options) => {
-    res.status(options.statusCode).json(options.message);
-  },
-});
-
-export const publicProfileLimiter = rateLimit({
-  windowMs: 60 * 1000, // 1 minute
-  limit: 30, // 30 requests per minute per IP
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  message: {
-    error: {
-      message: "Too many profile requests. Please slow down.",
-      code: -32005,
-      data: { code: "TOO_MANY_REQUESTS", httpStatus: 429 },
-    },
-  },
-  handler: (req, res, _next, options) => {
-    res.status(options.statusCode).json(options.message);
-  },
-});
+export async function clearExpiredLimits() {
+  const db = await getDb();
+  await db?.execute(sql`DELETE FROM operation_limits WHERE expires_at <= statement_timestamp()`);
+}

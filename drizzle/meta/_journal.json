@@ -36,6 +36,13 @@
       "when": 1798130952938,
       "tag": "0004_account_identity",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798138051000,
+      "tag": "0005_operation_limits",
+      "breakpoints": true
     }
   ]
 }

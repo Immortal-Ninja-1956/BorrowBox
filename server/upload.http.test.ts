@@ -1,3 +1,5 @@
+import { chargeUpload } from "./_core/limiter";
+import { PublicError } from "./_core/errors";
 import { checkImageSafety } from "./vision";
 import express from "express";
 import type { Server } from "node:http";
@@ -19,8 +21,8 @@ vi.mock("./storage", async importOriginal => ({
   ...await importOriginal<typeof import("./storage")>(),
   isCloudinaryConfigured: () => true, uploadFile: vi.fn(),
 }));
-// Keep this fixture independent of the hourly IP budget.
-vi.mock("./_core/limiter", () => ({ uploadLimiter: (_req: unknown, _res: unknown, next: () => void) => next() }));
+// Keep this fixture independent of the hourly account budget.
+vi.mock("./_core/limiter", () => ({ chargeUpload: vi.fn() }));
 
 let server: Server;
 let endpoint: string;
@@ -52,6 +54,15 @@ describe("multipart endpoint", () => {
     vi.mocked(authenticateRequest).mockResolvedValueOnce(null);
     expect((await post(png)).status).toBe(401);
     expect(uploadFile).not.toHaveBeenCalled();
+    expect(chargeUpload).not.toHaveBeenCalled();
+  });
+  it("charges the authenticated owner before processing and stops on quota failure", async () => {
+    vi.mocked(chargeUpload).mockRejectedValueOnce(new PublicError({ code: "TOO_MANY_REQUESTS" }));
+    expect((await post(png)).status).toBe(429);
+    expect(chargeUpload).toHaveBeenCalledWith(17);
+    vi.mocked(chargeUpload).mockRejectedValueOnce(new Error("private"));
+    expect((await post(png)).status).toBe(503);
+    expect(checkImageSafety).not.toHaveBeenCalled();
   });
   it("accepts a decodable image and stores normalized pixels", async () => {
     expect((await post(png)).status).toBe(200);

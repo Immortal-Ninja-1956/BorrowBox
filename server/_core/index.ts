@@ -11,7 +11,7 @@ import { appRouter } from "../routers";
 import { createContext } from "./context";
 import { serveStatic, setupVite } from "./vite";
 import { uploadRouter } from "../upload";
-import { authLimiter, pinVerifyLimiter, otpLimiter, createItemLimiter, reportLimiter, updateItemLimiter, createDealLimiter, messageLimiter, registerLimiter, reviewLimiter, disputeLimiter, publicProfileLimiter } from "./limiter";
+import { transportLimit, failedAuthLimit, clearExpiredLimits } from "./limiter";
 import helmet from "helmet";
 import cors from "cors";
 import { runDistributedGuardedCleanupJob, getDb } from "../db";
@@ -87,6 +87,10 @@ async function startServer() {
     res.set("Cache-Control", "private, no-store");
     next();
   });
+  // Only opt into a known, single trusted ingress that replaces forwarding headers.
+  if (process.env.TRUST_SINGLE_PROXY === "true") app.set("trust proxy", 1);
+  app.use(["/api", "/sitemap.xml"], transportLimit);
+  app.use("/api", failedAuthLimit);
   app.use(express.json({ limit: "1mb" }));
   app.use(express.urlencoded({ limit: "1mb", extended: true }));
 
@@ -95,24 +99,6 @@ async function startServer() {
 
   // Image upload endpoint
   app.use(uploadRouter);
-
-  // Rate limiting for auth endpoints
-  app.set("trust proxy", 1);
-  app.use("/api/trpc/auth.register", registerLimiter);
-  app.use("/api/trpc/auth.login", authLimiter);
-  app.use("/api/trpc/auth.forgotPassword", authLimiter);
-  app.use("/api/trpc/deals.confirmWithPin", pinVerifyLimiter);
-  app.use("/api/trpc/user.sendWhatsAppOtp", otpLimiter);
-  app.use("/api/trpc/user.getPublicProfileById", publicProfileLimiter);
-
-  // Rate limiting for marketplace actions
-  app.use("/api/trpc/items.create", createItemLimiter);
-  app.use("/api/trpc/items.update", updateItemLimiter);
-  app.use("/api/trpc/items.report", reportLimiter);
-  app.use("/api/trpc/deals.create", createDealLimiter);
-  app.use("/api/trpc/messages.send", messageLimiter);
-  app.use("/api/trpc/reviews.create", reviewLimiter);
-  app.use("/api/trpc/deals.raiseDispute", disputeLimiter);
 
   // Dynamic sitemap endpoint for public marketplace pages & items
   app.get("/sitemap.xml", async (_req, res) => {
@@ -186,6 +172,7 @@ async function startServer() {
 
   const cleanupInterval = setInterval(async () => {
     try {
+      await clearExpiredLimits().catch(() => logFailure("limits.cleanup"));
       await runDistributedGuardedCleanupJob();
       const db = await getDb();
       if (db) await cleanPhotos(db, removePhoto);

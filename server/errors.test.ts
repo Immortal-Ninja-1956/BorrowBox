@@ -1,3 +1,4 @@
+vi.mock("./_core/limiter", () => ({ chargeProcedure: vi.fn() }));
 import express from "express";
 import { AuthUnavailable, apiError } from "./_core/errors";
 import { describe, expect, it, vi } from "vitest";

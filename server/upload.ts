@@ -1,5 +1,5 @@
 import sharp from "sharp";
-import { logFailure } from "./_core/errors";
+import { PublicError, logFailure } from "./_core/errors";
 import { Router } from "express";
 import multer from "multer";
 import path from "path";
@@ -8,7 +8,7 @@ import { checkImageSafety } from "./vision";
 import { registerPhoto } from "./media";
 import { getDb } from "./db";
 import { authenticateRequest } from "./_core/auth";
-import { uploadLimiter } from "./_core/limiter";
+import { chargeUpload } from "./_core/limiter";
 
 const MAX_FILE = 5 * 1024 * 1024;
 const MAX_REQUEST = MAX_FILE + 64 * 1024;
@@ -107,7 +107,6 @@ export const uploadRouter = Router();
 
 uploadRouter.post(
   "/api/upload",
-  uploadLimiter,
   async (req, res, next) => {
     const size = Number(req.headers["content-length"]);
     if (!Number.isSafeInteger(size) || size < 0) {
@@ -127,6 +126,16 @@ uploadRouter.post(
       res.locals.owner = user.id;
     } catch {
       res.status(401).json({ error: "Authentication failed.", requestId: logFailure("upload.auth", 401) });
+      return;
+    }
+    try {
+      await chargeUpload(res.locals.owner);
+    } catch (error) {
+      if (error instanceof PublicError && error.code === "TOO_MANY_REQUESTS") {
+        res.status(429).json({ error: "Upload limit reached. Try again in an hour." });
+      } else {
+        res.status(503).json({ error: "Uploads temporarily unavailable.", requestId: logFailure("upload.limit", 503) });
+      }
       return;
     }
     if (processing >= 4) {
