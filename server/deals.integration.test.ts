@@ -30,6 +30,7 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     created = true;
     url.pathname = "/" + database;
     vi.stubEnv("DATABASE_URL", url.href);
+    vi.stubEnv("PIN_PREVIOUS_KEYS", "");
     vi.stubEnv("PIN_ENCRYPTION_KEY", randomBytes(32).toString("hex"));
     vi.stubEnv("DEAL_HMAC_SECRET", randomUUID());
     sql = postgres(url.href, { onnotice: () => {} });
@@ -672,7 +673,7 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
 
   it("rolls back generation and persistence failures, then admits one competing dispute", async () => {
     const f = await confirmed();
-    await f.guess().catch(() => {});
+    await expect(f.guess()).rejects.toThrow(/2 attempt/);
     const before = await f.deal();
     await expect(f.third.deals.raiseDispute(f.key)).rejects.toMatchObject({ code: "FORBIDDEN" });
     const key = process.env.PIN_ENCRYPTION_KEY!;

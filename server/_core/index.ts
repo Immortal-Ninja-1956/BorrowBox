@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { checkStoredSecrets } from "../pinMaintenance";
 import { cleanPhotos } from "../media";
 import { removePhoto } from "../storage";
 import { logFailure, apiError } from "./errors";
@@ -55,7 +56,7 @@ async function startServer() {
     throw new Error("CRITICAL: FRONTEND_URL environment variable must be set in production to secure CORS origin.");
   }
 
-  await getDb();
+  await checkStoredSecrets("startup");
 
   // Configure CORS policy
   app.use(

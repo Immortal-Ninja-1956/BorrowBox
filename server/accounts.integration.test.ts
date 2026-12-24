@@ -1,3 +1,5 @@
+import { checkStoredSecrets } from "./pinMaintenance";
+import { generatePin, pinCodec } from "./pin";
 import { createChallenges } from "./whatsapp";
 import { chargeUpload, clearExpiredLimits, failedAuthLimit, transportLimit } from "./_core/limiter";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -401,6 +403,86 @@ describe.skipIf(!url)("PostgreSQL authentication and account lifecycle", () => {
     await updateUserBanStatus(legacy.id, 1);
     await expect(session(owner.email, owner.sub).login()).rejects.toThrow(/banned/);
     expect((await sql`SELECT email FROM users WHERE id=${legacy.id}`)[0].email).toBe(next.email);
+  });
+
+  it("rehearses legacy recovery, migration, key retirement and rollback on outstanding deals", async () => {
+    const old = randomBytes(32).toString("hex");
+    const next = randomBytes(32).toString("hex");
+    vi.stubEnv("PIN_ENCRYPTION_KEY", old);
+    vi.stubEnv("PIN_PREVIOUS_KEYS", "");
+    vi.stubEnv("DEAL_HMAC_SECRET", randomBytes(32).toString("hex"));
+    const a = session();
+    const { caller: sell, user: seller } = await a.login();
+    const { caller: buy, user: buyer } = await session().login();
+    const create = async (legacy: boolean) => {
+      const itemId = await createItem({ sellerId: seller.id, title: "Book", amount: "10" });
+      const { plain, hash, encrypted } = await generatePin();
+      const dealId = await createDeal({ itemId, buyerId: buyer.id, sellerId: seller.id, amount: "10",
+        pinHash: hash, pinEncrypted: legacy ? pinCodec().encrypt(plain, true) : encrypted });
+      await sell.deals.updateStatus({ dealId, status: "DELIVERED" });
+      await buy.deals.confirmDelivery({ dealId });
+      return { dealId, plain };
+    };
+    const first = await create(true);
+    const second = await create(false);
+    const snapshot = () => sql`SELECT * FROM deals ORDER BY id`;
+    const original = await snapshot();
+    vi.stubEnv("PIN_ENCRYPTION_KEY", next);
+    await expect(checkStoredSecrets("startup")).rejects.toThrow(/recovery/);
+    await expect(checkStoredSecrets("migrate")).rejects.toThrow(/recovery/);
+    expect(await snapshot()).toEqual(original);
+
+    vi.stubEnv("PIN_PREVIOUS_KEYS", old);
+    await checkStoredSecrets("startup");
+    const current = await create(false);
+    const before = await snapshot();
+    await sql`UPDATE deals SET "pinEncrypted"=NULL WHERE id=${second.dealId}`;
+    await expect(checkStoredSecrets("check")).rejects.toThrow(/Missing PIN/);
+    await sql`UPDATE deals SET "pinEncrypted"=${before[1].pinEncrypted} WHERE id=${second.dealId}`;
+    expect(await checkStoredSecrets("check")).toEqual({ checked: 3, updated: 0 });
+    await sql`UPDATE deals SET "pinHash"='invalid' WHERE id=${second.dealId}`;
+    await expect(checkStoredSecrets("migrate")).rejects.toThrow(/verification/);
+    expect((await snapshot())[0]).toEqual(before[0]);
+    await sql`UPDATE deals SET "pinHash"=${before[1].pinHash} WHERE id=${second.dealId}`;
+    expect(await checkStoredSecrets("migrate")).toEqual({ checked: 3, updated: 2 });
+    vi.stubEnv("PIN_PREVIOUS_KEYS", "");
+    expect(await checkStoredSecrets("migrate")).toEqual({ checked: 3, updated: 0 });
+    const migrated = await snapshot();
+    for (const [i, row] of Array.from(migrated.entries())) {
+      expect({ ...row, pinEncrypted: null }).toEqual({ ...before[i], pinEncrypted: null });
+      expect(pinCodec().current(row.pinEncrypted)).toBe(true);
+    }
+    expect(migrated[2]).toEqual(before[2]);
+    await sell.auth.clearSession();
+    vi.stubEnv("PIN_ENCRYPTION_KEY", old);
+    vi.stubEnv("PIN_PREVIOUS_KEYS", next);
+    expect(await checkStoredSecrets("rollback-legacy")).toEqual({ checked: 3, updated: 3 });
+    vi.stubEnv("PIN_PREVIOUS_KEYS", "");
+    await checkStoredSecrets("startup");
+    const restored = await snapshot();
+    for (const [i, { dealId, plain }] of Array.from([first, second, current].entries())) {
+      expect(restored[i].pinEncrypted).not.toContain(":");
+      const revealed = await buy.deals.getMyDealPin({ dealId });
+      expect(revealed.viewedBefore).toBe(false);
+      expect(revealed.pin === plain).toBe(true);
+    }
+    await expect(session(a.email, a.sub, a.session_id).login()).rejects.toThrow(/revoked/);
+    const fresh = await session(a.email, a.sub).login();
+    await fresh.caller.deals.confirmWithPin({ dealId: first.dealId, pin: first.plain });
+    expect((await snapshot())[0].status).toBe("PAID");
+  }, 20000);
+
+  it("refuses a changed reservation key and recovers with the retained key", async () => {
+    vi.stubEnv("PIN_ENCRYPTION_KEY", randomBytes(32).toString("hex"));
+    vi.stubEnv("PIN_PREVIOUS_KEYS", "");
+    vi.stubEnv("DEAL_HMAC_SECRET", randomBytes(32).toString("hex"));
+    const key = process.env.ACCOUNT_RESERVATION_KEY!;
+    const { caller } = await session().login();
+    await caller.user.deleteAccount({ confirm: "DELETE" });
+    vi.stubEnv("ACCOUNT_RESERVATION_KEY", randomBytes(32).toString("hex"));
+    await expect(checkStoredSecrets("startup")).rejects.toThrow(/reservation/);
+    vi.stubEnv("ACCOUNT_RESERVATION_KEY", key);
+    expect(await checkStoredSecrets("startup")).toEqual({ checked: 0, updated: 0 });
   });
 
   it("revokes all rotations of one session, honors old token bans and keeps other devices active", async () => {

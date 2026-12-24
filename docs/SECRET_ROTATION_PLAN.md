@@ -1,144 +1,52 @@
-# BorrowBox Secret Rotation & Emergency Incident Plan
+# Secret rotation and recovery
 
-## 1. Executive Summary & Policy
+Use independent random secrets for each environment and purpose. Keep them in access-controlled server configuration or a local ignored `.env`. Never use `VITE_*` for secrets. The browser receives only public Supabase settings. Protect backups of keys separately from data backups. Record owners, dates, configuration versions and verification counts without logging values, tokens, PINs, ciphertext or URLs. Review access after staff changes and rotate exposed credentials promptly.
 
-### Core Security Mandate: Secrets in `.env` Only
-All sensitive application credentials, API keys, database URLs, and cryptographic secrets MUST be stored exclusively in `.env` files (locally) or managed secret storage platforms (Render Dashboard, Supabase Console, Vercel Environment Variables). 
+## PIN key cutover
 
-**Under no circumstances may any secret, API token, or private key be hardcoded in application source files or committed to source control.**
+Use a maintenance window. The server checks key configuration, account reservation key continuity and stored PIN decryption before listening. This reads encrypted rows in pages and can increase startup time. It never records a buyer view. Rehearse timing and restoration with an isolated copy first.
 
----
+1. Stop all writers, including older app instances and jobs. Take a protected consistent backup and verify restoration with **all** required keys. Confirm the database target and TLS trust independently. Preserve the previous binary and configuration. Never overwrite the only copy of a key.
+2. From the reviewed checkout use the pinned dependencies, including `tsx`. Supply `DATABASE_URL`, optional `DATABASE_CA_FILE`, `ACCOUNT_RESERVATION_KEY`, `DEAL_HMAC_SECRET`, `PIN_ENCRYPTION_KEY` and optional `PIN_PREVIOUS_KEYS` through an isolated process environment. The commands deliberately ignore local dotenv files. Do not put credentials on command lines. Run the read-only check under the existing configuration.
 
-## 2. Threat Analysis & Vulnerability Impact
-
-### 2.1. Leaked `SUPABASE_JWT_SECRET` Impact: FULL ACCOUNT TAKEOVER
-- **Threat Vector:** If an attacker obtains the Supabase JWT secret (or service key), they can forge valid JSON Web Tokens signed by the project's secret header with arbitrary claims (`sub`, `email`, `role`, `exp`).
-- **Consequence:** An attacker can impersonate any user on the platform—including administrators—bypassing authentication, elevating privileges to `role: "admin"`, viewing private deals/PINs, banning real users, or deleting platform data.
-
-### 2.2. Leaked Cloudinary API Secret Impact: STORAGE TAMPERING & FINANCIAL COST
-- **Threat Vector:** If an attacker acquires `CLOUDINARY_API_SECRET` and `CLOUDINARY_API_KEY`, they gain unrestricted API access to your Cloudinary storage container.
-- **Consequence:** Attackers can delete user images, upload malicious or illicit media under your cloud account, or exhaust account bandwidth leading to service outage or unexpected billing charges.
-
----
-
-## 3. Supabase JWT Secret Rotation Procedure
-
-Follow these steps immediately if a Supabase JWT secret leak is suspected or during routine quarterly secret rotation:
-
-### Step 1: Invalidate Current Tokens in Supabase Console
-1. Log into the [Supabase Dashboard](https://supabase.com/dashboard).
-2. Select the BorrowBox project.
-3. Navigate to **Project Settings** -> **API**.
-4. Scroll down to the **JWT Settings** section.
-5. Click **Generate new JWT Secret** (or **Rotate JWT Secret**).
-6. Confirm the rotation. This immediately invalidates all existing JWTs signed with the old secret.
-
-### Step 2: Retrieve Updated Anon & Service Keys
-1. Copy the newly generated **`anon` (public) key** and **`service_role` key** (if used).
-2. Note the updated JWT secret for backup verification.
-
-### Step 3: Update Environment Variables
-1. **Local Development:** Update `.env`:
-   ```env
-   VITE_SUPABASE_URL="https://<your-project>.supabase.co"
-   VITE_SUPABASE_ANON_KEY="<new-anon-key>"
-   SUPABASE_ANON_KEY="<new-anon-key>"
+   ```sh
+   pnpm exec tsx server/rotatePins.ts check
    ```
-2. **Production Host (Render / Vercel):**
-   - Go to Environment Settings in your deployment dashboard.
-   - Update `VITE_SUPABASE_ANON_KEY` and `SUPABASE_ANON_KEY` values.
 
-### Step 4: Revoke Existing Active Server Sessions
-To ensure no cached state or stale sessions persist:
-1. Run the local session invalidation command or trigger database token version increments:
-   ```sql
-   UPDATE users SET "tokenVersion" = "tokenVersion" + 1;
+3. For the first upgrade, keep the existing PIN key active until all instances can read the new format. To rotate, supply a new independent 32-byte random hex value as `PIN_ENCRYPTION_KEY`. Move the former active key into `PIN_PREVIOUS_KEYS` with all other needed old keys, separated by commas without spaces. Up to four distinct prior keys are allowed. If full, migrate and verify the existing set before adding a new key. Repeat the check. Resolve missing keys, incomplete hash and ciphertext pairs, unreadable records or hash mismatches before continuing. Deals without either PIN field are untouched.
+4. With writes still paused, run the migration and repeat the check.
+
+   ```sh
+   pnpm exec tsx server/rotatePins.ts migrate
+   pnpm exec tsx server/rotatePins.ts check
    ```
-2. Redeploy the backend application so Express instances pick up the new environment configuration.
 
-### Step 5: Verification & Smoke Test
-1. Log into BorrowBox as a standard student user.
-2. Confirm session creation succeeds.
-3. Test a protected procedure (e.g. creating a listing or fetching user profile).
-4. Verify guest users without valid tokens are denied access.
+   Each new AES-256-GCM envelope authenticates a format version and a key fingerprint. Only original unlabelled records try multiple keys. The migration takes a write-blocking table lock, checks PINs against bcrypt hashes and verifies the stored replacements in one transaction. It preserves the PIN, hash, status, timestamps, counters and events. Budget for bcrypt work on every encrypted row. A repeated migration under the same key should report zero updates.
+5. Remove previous keys from the test process and repeat the check with only the new key. Reconcile counts against the original inventory. Start compatible servers with the tested settings. Confirm readiness, synthetic handoff and session rejection before opening traffic. Retain protected offline keys for every required backup and rollback window. Retire old online keys only after every reader and writer has moved. Destroy archived keys only under an approved retention decision after dependent copies expire.
 
----
+## Failure and rollback
 
-## 4. Cloudinary Key & Secret Rotation Procedure
+Keep writes stopped on any error or uncertain commit. Restore the complete key set and rerun `check` against the actual database. A failed transaction rolls back, but a lost connection during commit requires checking the outcome. Never clear PINs, reset disputes or regenerate missing data to bypass verification. If the sole key is lost, restore it from protected escrow. Without it, affected ciphertext cannot be recovered. Keep affected handoffs frozen for authorized review.
 
-Follow these steps to rotate Cloudinary credentials without application downtime:
+For a compatible application rollback, make the former safe key active, retain the newer key for reads and repeat the migration and verification sequence. If a legacy reader is essential, first rehearse the following with that reader's original key active and every other required key retained.
 
-### Step 1: Generate New Keypair in Cloudinary Console
-1. Log into the [Cloudinary Console](https://cloudinary.com/console).
-2. Go to **Settings (Gear icon)** -> **Access Keys**.
-3. Under **Access Control**, click **Generate New API Key**.
-4. Record the new **API Key** and **API Secret**. Do NOT delete the old key pair yet.
+```sh
+pnpm exec tsx server/rotatePins.ts rollback-legacy
+pnpm exec tsx server/rotatePins.ts check
+```
 
-### Step 2: Update Environment Variables
-1. **Local Development:** Update `.env`:
-   ```env
-   CLOUDINARY_URL="cloudinary://<new_api_key>:<new_api_secret>@<cloud_name>"
-   CLOUDINARY_CLOUD_NAME="<cloud_name>"
-   CLOUDINARY_API_KEY="<new_api_key>"
-   CLOUDINARY_API_SECRET="<new_api_secret>"
-   ```
-2. **Production Deployment:** Update `CLOUDINARY_URL` and `CLOUDINARY_API_KEY`/`CLOUDINARY_API_SECRET` in production environment settings.
+This rewrites all encrypted PINs in the original unlabelled layout under the selected key. Verify again with that key alone before permitting legacy reads. Keep versioned writers stopped. Avoid restoring vulnerable application versions or compromised keys to service. Prefer forward repair. Restoring a database snapshot requires preserving all later obligations, revocations, identity bindings, tombstones, evidence and quotas through authorized reconciliation.
 
-### Step 3: Redeploy Application
-1. Trigger a zero-downtime deployment of the backend.
-2. The `server/storage.ts` module will initialize with the new credentials upon service boot.
+## Account and session recovery
 
-### Step 4: Verify Image Upload Functionality
-1. Post a test listing with an image upload.
-2. Confirm the uploaded media URL renders correctly from `https://res.cloudinary.com/...`.
+- Keep `ACCOUNT_RESERVATION_KEY` stable. Restore it on mismatch. Reservation digests for deleted accounts cannot be rebuilt from a new key alone. Do not delete reservations or allow email-based relinking. Follow the [account lifecycle procedure](ACCOUNT_LIFECYCLE.md).
+- Supabase validates the bearer. BorrowBox checks token and session revocations and the current local account. Updating `tokenVersion` does not invalidate requests. Local sign-out revokes that session across token refreshes. It leaves other devices independent.
+- For suspected compromise, restrict access, preserve evidence and inventory affected sessions. Use authorized provider controls to revoke affected refresh sessions and remove trust in compromised signing keys. Follow the project's [signing key procedure](https://supabase.com/docs/guides/auth/signing-keys) and [session controls](https://supabase.com/docs/guides/auth/sessions). Rotation can leave previous signing keys trusted. Account for outstanding access tokens, verifier caches and expiry. Keep access restricted until old tokens and refresh attempts fail. Preserve local revocation rows. Test a fresh authorized login and rejection of revoked and banned identities.
+- Replace affected public client configuration on both server and browser builds when required. Never distribute provider signing or administrative secrets to clients. Keep the provider project fixed.
 
-### Step 5: Revoke Old Cloudinary Keys
-1. Return to **Cloudinary Console** -> **Access Keys**.
-2. Locate the old API Key.
-3. Click **Disable**, test uploads once more, then click **Delete**.
+## Other credentials
 
----
-
-## 5. PostgreSQL Database URL & Other Secrets Rotation
-
-### 5.1. Database Password Rotation (`DATABASE_URL`)
-1. In Supabase Dashboard -> **Project Settings** -> **Database**, click **Reset Database Password**.
-2. Generate a secure 32+ character password.
-3. Update `DATABASE_URL` in `.env` and Render dashboard:
-   ```env
-   DATABASE_URL="postgresql://postgres:<new-password>@<host>:6543/postgres?sslmode=require"
-   ```
-4. Restart backend servers.
-
-### 5.2. PIN Encryption Key (`PIN_ENCRYPTION_KEY`)
-1. Generate a new 32-byte hex key:
-   ```bash
-   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
-   ```
-2. Update `PIN_ENCRYPTION_KEY` in `.env` and production host settings.
-
----
-
-## 6. Secret Incident Response Checklist
-
-When a secret leak is detected:
-
-- [ ] **Step 1:** Containment — Rotate the leaked credential immediately (within 15 minutes).
-- [ ] **Step 2:** Audit — Check `admin_actions` audit log table in database for unusual actions performed during exposure window:
-  ```sql
-  SELECT * FROM admin_actions WHERE timestamp >= NOW() - INTERVAL '24 hours' ORDER BY timestamp DESC;
-  ```
-- [ ] **Step 3:** Git Scrubbing — If secrets were committed to git history, use `git filter-repo` or BFG Repo-Cleaner to strip secrets from commit logs, push force to remote, and invalidate the compromised keys upstream.
-- [ ] **Step 4:** Force Relogin — Invalidate active user tokens via `tokenVersion` bump.
-- [ ] **Step 5:** Post-Mortem — Document root cause and verify `.gitignore` contains `.env*`.
-
----
-
-## 7. Periodic Secret Rotation Schedule
-
-| Secret | Rotation Frequency | Responsible Party |
-| :--- | :--- | :--- |
-| `SUPABASE_JWT_SECRET` / Anon Key | Every 90 Days | Security / DevOps Lead |
-| `CLOUDINARY_API_SECRET` | Every 90 Days | Backend Engineering Lead |
-| `DATABASE_URL` Password | Every 180 Days | Database Administrator |
-| `PIN_ENCRYPTION_KEY` | Annual / On Staff Exit | Backend Engineering Lead |
+- **Deal tags** use a separate random `DEAL_HMAC_SECRET` of at least 32 bytes. Rotate consistently across instances. Existing stored payment links can contain older tags. Preserve them for reconciliation. A tag provides no proof of payment.
+- **PostgreSQL** requires verified TLS for remote connections. Stage replacement credentials and CA trust, verify startup and readiness, drain existing sessions and revoke the old login under operator control. Never disable certificate checking during recovery.
+- **Cloudinary and Vision** require server-only credentials. Replace affected credentials, verify authorized media operations and moderation with isolated fixtures, then retire obsolete access. When compromised, contain access immediately and keep affected operations offline until verified.
+- **Incident review** should cover provider and application logs, repository exposure, build artifacts, backups and access records. Revoke disclosed material even if a file has been removed. Coordinate any history changes separately.
