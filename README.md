@@ -22,7 +22,9 @@ The screenshots use sample data. Live inventory changes as students post and sel
 
 ## Run locally
 
-The project uses React 19, Vite, Tailwind CSS, Express, tRPC, Drizzle ORM, and PostgreSQL. Use Node.js 22.12+ or Node.js 24 and pnpm 10. The [package manifest](package.json) pins the package manager and declares a [Wouter patch](patches/wouter@3.7.1.patch).
+The project uses React 19, Vite, Tailwind CSS, Express, tRPC, Drizzle ORM, and PostgreSQL. Use Node.js 22.12+ or Node.js 24 and pnpm 10.34.10. Enable Corepack where available or install that exact pnpm release separately. Check `pnpm --version` before installing.
+
+Use `pnpm-lock.yaml` as the only lockfile in development, CI and hosting. Use a clean checkout when switching from npm. The [package manifest](package.json) pins the package manager and applies a [Wouter patch](patches/wouter@3.7.1.patch). npm installs omit that patch. For dependency changes, regenerate the lock with the pinned pnpm, review the diff, run `pnpm audit` and verify a clean frozen install. Keep the scoped esbuild and glob overrides until the Drizzle Kit loader and the Vision client's rimraf dependency resolve patched versions on their own.
 
 ### 1. Prepare the checkout
 
@@ -68,7 +70,7 @@ pnpm exec drizzle-kit migrate
 pnpm dev
 ```
 
-Open the URL printed by Express, normally [localhost:3000](http://localhost:3000). Express mounts Vite in development and serves the API on the same port. Running Vite alone can display the interface while requests to `/api/trpc` fail.
+Open the URL printed by Express, normally [127.0.0.1:3000](http://127.0.0.1:3000). Development binds to IPv4 loopback and accepts only `localhost` and `127.0.0.1` as HTTP hosts. Use local port forwarding for remote development. Express mounts Vite, HMR and the API on the same port. Running Vite alone can display the interface while requests to `/api/trpc` fail.
 
 ### Upgrading an existing deals database
 

@@ -16,10 +16,13 @@ import helmet from "helmet";
 import cors from "cors";
 import { runDistributedGuardedCleanupJob, getDb } from "../db";
 
+const development = process.env.NODE_ENV === "development";
+const host = development ? "127.0.0.1" : undefined;
+
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
     const server = net.createServer();
-    server.listen(port, () => {
+    server.listen({ port, host }, () => {
       server.close(() => resolve(true));
     });
     server.on("error", () => resolve(false));
@@ -36,6 +39,17 @@ async function findAvailablePort(startPort: number = 3000): Promise<number> {
 async function startServer() {
   const app = express();
   const server = createServer(app);
+
+  if (development) {
+    // Express also serves API and upload routes before Vite's own host checks.
+    app.use((req, res, next) => {
+      if (!/^(localhost|127\.0\.0\.1)(:\d{1,5})?$/i.test(req.headers.host ?? "")) {
+        res.sendStatus(403);
+        return;
+      }
+      next();
+    });
+  }
 
   if (process.env.NODE_ENV === "production" && !process.env.FRONTEND_URL) {
     throw new Error("CRITICAL: FRONTEND_URL environment variable must be set in production to secure CORS origin.");
@@ -181,8 +195,8 @@ async function startServer() {
     }
   }, 15 * 60 * 1000); // Run every 15 minutes
 
-  server.listen(port, () => {
-    console.log(`Server running on http://localhost:${port}/`);
+  server.listen({ port, host }, () => {
+    console.log(`Server running on http://${host ?? "localhost"}:${port}/`);
   });
 
   const gracefulShutdown = (signal: string) => {
