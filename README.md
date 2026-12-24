@@ -43,6 +43,7 @@ Use a development database and Supabase project. [The environment template](.env
 | --- | --- |
 | `DATABASE_URL` | PostgreSQL connection for listings, accounts, deals, Drizzle commands, and database tests. |
 | `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | Supabase project URL and public anonymous key for the browser and server. Set both before building. |
+| `ACCOUNT_RESERVATION_KEY` | Server only. Use a dedicated, stable 32-byte random key encoded as 64 hex characters for address reservations. Back it up securely before use. |
 | `PIN_ENCRYPTION_KEY` | Deal creation and PIN retrieval. Supply 32 random bytes encoded as 64 hexadecimal characters. |
 | `DEAL_HMAC_SECRET` | Separate secret used to generate the deal tag in UPI transaction notes. |
 | `GOOGLE_PROJECT_ID`, `GOOGLE_CLIENT_EMAIL`, `GOOGLE_PRIVATE_KEY` | Google Cloud Vision service account for photo moderation. Without it, photo checks can block publication. |
@@ -50,13 +51,13 @@ Use a development database and Supabase project. [The environment template](.env
 | `FRONTEND_URL` | Required in production. Set the public origin, such as `https://borrowbox-last.onrender.com`. |
 | `PORT` | Optional preferred HTTP port. Defaults to `3000`. |
 
-For new development secrets, run the command below twice and use a different output for each deal secret. Keep the values out of Git. Changing the PIN key can make existing PINs unreadable.
+For new development secrets, run the command below three times and use a different output for each deal secret and the account reservation key. Keep the values out of Git. Changing the PIN key can make existing PINs unreadable.
 
 ```sh
 node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```
 
-Enable the sign-in methods you intend to test in Supabase Auth. Configure redirect URLs for the local and deployed origins, including the password recovery route `/reset-password`.
+Enable the sign-in methods you intend to test in Supabase Auth. Configure redirect URLs for the local and deployed origins, including `/login`, `/verify-email` and `/reset-password`. Require real email verification and review the [account migration and session policy](docs/ACCOUNT_LIFECYCLE.md) before enabling access.
 
 ### 3. Prepare PostgreSQL and start the app
 
@@ -83,8 +84,8 @@ HAVING count(*) > 1;
 
 If any rows appear, stop for manual reconciliation with the participants' payment records. The migration fails on duplicates and never chooses a winner. Allow for write locks during index creation.
 
-- **Tracked migrations.** For a schema matching the recorded `0000` migration, run `pnpm exec drizzle-kit migrate`. [0001](drizzle/0001_align_schema.sql) adds the missing tables, constraints, indexes and columns and widens both OTP fields. [0002](drizzle/0002_one_sale_per_item.sql) limits each listing to one paid deal. [0003](drizzle/0003_media_assets.sql) adds the photo registry. For an installation already tracked through `0002`, the migrator applies only `0003`.
-- **Previous `pnpm db:push` installations.** Direct pushes can leave the migration journal empty. If the schema already matches `0001` exactly, apply the reviewed `0002` and `0003` SQL in order in a transaction. For an exact `0002` schema without the registry, apply only `0003`. Verify the index and record the applied version in the deployment history. Establish a reviewed migration baseline before switching to the tracked migrator. Replaying `0000` over existing tables will fail.
+- **Tracked migrations.** For a schema matching the recorded `0000` migration, run `pnpm exec drizzle-kit migrate`. [0001](drizzle/0001_align_schema.sql) adds the missing tables, constraints, indexes and columns and widens both OTP fields. [0002](drizzle/0002_one_sale_per_item.sql) limits each listing to one paid deal. [0003](drizzle/0003_media_assets.sql) adds the photo registry. [0004](drizzle/0004_account_identity.sql) adds account mappings and session revocation. Pause old clients and servers before `0004` and follow the [identity cutover](docs/ACCOUNT_LIFECYCLE.md).
+- **Previous `pnpm db:push` installations.** Direct pushes can leave the migration journal empty. If the schema already matches `0001` exactly, apply the reviewed SQL from `0002` through `0004` in order in a transaction. For an exact `0002` schema start at `0003`. For exact `0003` apply `0004` alone. Use the full SQL including the identity trigger. Verify the index and record the applied version in the deployment history. Establish a reviewed migration baseline before switching to the tracked migrator. Replaying `0000` over existing tables will fail.
 - **Other schema differences.** Stop and compare the database with [the schema](drizzle/schema.ts) and snapshots. Review a specific reconciliation plan before applying changes.
 
 Verify the partial unique index `deals_one_paid_per_item` and the application version together before resuming writes. For rollback, pause writes and keep the additive schema and sale index in place. The earlier application lacks the transaction fixes. A schema reversal requires a reviewed restore or forward repair that preserves intervening sales, event history and longer OTP values.
@@ -108,7 +109,7 @@ The service preserves photos linked to listings or pending reviews. A periodic j
 | `pnpm start` | Serve the built application in production mode. Requires `FRONTEND_URL`. |
 | `pnpm format` | Format the repository with Prettier. This rewrites files. |
 
-The [deal integration suite](server/deals.integration.test.ts) runs only when `BORROWBOX_TEST_URL` is set to a disposable local PostgreSQL cluster in the form `postgresql://USER:PASSWORD@127.0.0.1:PORT/postgres`. Use a role that can create databases. The suite creates randomly named databases, runs real migrations and tRPC procedures with synthetic users, then drops its databases. Run `pnpm exec vitest run server/deals.integration.test.ts server/deals.ui.test.ts server/state_machine.test.ts server/deals.pin.test.ts` from the repository root. Check that the integration suite ran. For the full suite, also point `DATABASE_URL` at a separate migrated test database for the logout tests.
+The [deal](server/deals.integration.test.ts) and [account](server/accounts.integration.test.ts) integration suites run only when `BORROWBOX_TEST_URL` is set to a disposable local PostgreSQL cluster in the form `postgresql://USER:PASSWORD@127.0.0.1:PORT/postgres`. Use a role that can create databases. Each suite creates randomly named databases, runs real migrations and tRPC procedures with synthetic users, then drops its databases. Run `pnpm exec vitest run server/accounts.integration.test.ts server/deals.integration.test.ts server/deals.ui.test.ts server/state_machine.test.ts server/deals.pin.test.ts` from the repository root. Check that the integration suite ran. For the full suite, also point `DATABASE_URL` at a separate migrated test database for the logout tests.
 
 For a change to browsing, test a narrow screen, keyboard navigation, both themes, and listings with missing photos. Check an empty result separately from a failed request. For a deal change, test both participants in separate sessions.
 
@@ -123,7 +124,7 @@ After deployment, open [the marketplace](https://borrowbox-last.onrender.com/mar
 | Symptom | What to check |
 | --- | --- |
 | Listings fail to load | Check the response for `items.getAll`, the Express process, and PostgreSQL connectivity. An empty result is a successful query with no matches. |
-| Sign-in returns to the guest view | Check the student email domain, Supabase project settings, and the redirect origin. Rebuild after changing browser environment variables. |
+| Sign-in fails | Check the verified student email, provider availability, reviewed UUID mapping, reservation key and migration status. Rebuild after changing browser environment variables. |
 | A photo uploads but the listing fails | Check the listing requirements and review status. For an upload error, check the image limits, Vision and storage configuration, and the request ID in server logs. |
 | A second listing requires WhatsApp verification | The server limits unverified sellers to one non-deleted listing. The current OTP sender simulates delivery in development. Production delivery still needs a messaging provider. |
 | The UPI code is missing | Check buyer confirmation, the seller’s UPI ID and payee name, and the deal tag secret. |

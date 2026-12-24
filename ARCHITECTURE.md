@@ -43,9 +43,10 @@ flowchart LR
 ## Authentication and permissions
 
 1. [The browser client](client/src/lib/supabase.ts) persists the Supabase session in local storage. The [session store](client/src/lib/sessionStore.ts) binds API requests to the active identity. Ordinary browser requests use its bearer token and omit cookies. Switching accounts replaces both providers and clears cached queries, mutations and private component state.
-2. [Request authentication](server/_core/auth.ts) checks the authorization header first and then the `sb-access-token` cookie. The server checks token revocation, asks Supabase for the user, enforces the `@vitstudent.ac.in` suffix, and checks the local account and ban status.
+2. [Request authentication](server/_core/auth.ts) accepts only bearer credentials. Supabase verifies the token. Its subject, session ID and expiry must be present and valid. A non-anonymous user must have a confirmed institutional email. [Account resolution](server/accounts.ts) checks the immutable UUID, legacy and session revocation records, ban and deletion state. Verified address changes keep the original local ID, subject to collision and reservation checks.
 3. [Context creation](server/_core/context.ts) supplies the request, response, and user to tRPC. [Procedure middleware](server/_core/trpc.ts) distinguishes public, signed-in, and admin operations. Individual procedures check ownership or deal participation. [Response schemas](server/responses.ts) project session, profile and transaction data for each view. Unexpected errors carry a request ID for matching sanitized server logs.
-4. [useAuth](client/src/_core/hooks/useAuth.ts) waits for a session before querying `auth.me`. The `auth` router also exposes `syncSession` and `clearSession` for the server cookie and logout flow.
+4. The [authorization gate](client/src/components/AuthorizationGate.tsx) waits for `auth.me` in the current query client before mounting signed-in routes. [Session lifecycle](client/src/lib/sessionLifecycle.ts) discards account data on logout and calls `auth.clearSession` with the departing bearer. Standalone logout authenticates the provider session without provisioning or requiring marketplace access. The server retains a hash of the session ID across token rotations. The browser requests provider sign-out for that session and warns on incomplete cleanup.
+5. Profile deletion requires explicit confirmation. A transaction locks the user against new obligations, retires unsold inventory, clears personal profile fields and permanently denies the subject. See [account lifecycle](docs/ACCOUNT_LIFECYCLE.md) for retained records, reconciliation and recovery.
 
 The VIT Chennai label describes the intended community. Access checks use the student email domain. The listing query has no separate campus or distance filter.
 
@@ -133,7 +134,7 @@ sequenceDiagram
 
 | Area | Tables | Representative procedures |
 | --- | --- | --- |
-| Accounts and sessions | `users`, `revoked_tokens` | `auth.me`, `auth.clearSession`, `user.getProfile`, `user.updateProfile` |
+| Accounts and sessions | `users`, `revoked_tokens`, `revoked_sessions` | `auth.me`, `auth.clearSession`, `user.getProfile`, `user.updateProfile`, `user.deleteAccount` |
 | Listings | `items`, `media_assets`, `image_vision_cache` | `items.getAll`, `items.getById`, `items.getPriceSuggestion`, `items.create`, `items.update`, `items.delete` |
 | Exchanges | `deals`, `deal_events`, `user_pin_failures` | `deals.create`, `deals.updateStatus`, `deals.getEvents`, `deals.confirmDelivery`, `deals.raiseDispute` |
 | Chat and reputation | `messages`, `reviews` | `messages.getByDealId`, `messages.send`, `reviews.create`, `reviews.getByUser` |
