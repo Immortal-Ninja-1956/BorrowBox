@@ -97,15 +97,17 @@ If any rows appear, stop for manual reconciliation with the participants' paymen
 - **Previous `pnpm db:push` installations.** Direct pushes can leave the migration journal empty. If the schema already matches `0001` exactly, apply the reviewed SQL from `0002` through `0006` in order in a transaction. For an exact `0002` schema start at `0003`. For exact `0003` start at `0004`. For exact `0004` apply `0005` and `0006`. Use the full SQL including both triggers. Verify the index and record the applied version in the deployment history. Establish a reviewed migration baseline before switching to the tracked migrator. Replaying `0000` over existing tables will fail.
 - **Other schema differences.** Stop and compare the database with [the schema](drizzle/schema.ts) and snapshots. Review a specific reconciliation plan before applying changes.
 
+**Upgrading beyond 0006.** Pause application writes and cleanup, then follow the [integrity and media upgrade guide](docs/INTEGRITY_UPGRADE.md) before applying `0007` through `0009`. Include these three steps after the previous baseline instructions for a verified direct-push installation. Use the tracked migrator for a database with a valid migration journal.
+
 Verify the partial unique index `deals_one_paid_per_item` and the application version together before resuming writes. For rollback, pause writes and keep the additive schema and sale index in place. The earlier application lacks the transaction fixes. A schema reversal requires a reviewed restore or forward repair that preserves intervening sales, event history and account revocations. Keep invalidated challenges and verification flags cleared.
 
 ### Photo storage and upgrades
 
-Install the frozen dependencies with native Sharp support for the target platform. Apply the registry migration before starting the updated app. Keep the local `uploads/` directory on a persistent shared volume or configure Cloudinary. Keep the same storage namespace available for cleanup. Existing photos stay on their original listings and require no backfill.
+Install the frozen dependencies with native Sharp support for the target platform. Apply the registry migration before starting the updated app. Keep the local `uploads/` directory on a persistent shared volume or configure Cloudinary. Keep the same storage namespace available for cleanup. Unchanged photos stay on their original listings. Existing public provider URLs need a separate storage inventory and privacy cutover.
 
 Submit one still JPEG, PNG, GIF or WebP file in the `image` field with a declared request length. The file limit is 5 MiB plus up to 64 KiB of multipart framing. Photos must fit within 8192 pixels per side and 20 megapixels overall. The server normalizes them to WebP and checks the pixels before storage. Submit the returned `mediaId` with the listing. Remove a photo by sending an empty `imageUrl` without a media ID.
 
-The service preserves photos linked to listings or pending reviews. A periodic job removes up to 50 registered, unused photos per pass after at least 24 hours. For an application rollback, pause uploads and cleanup, retain the registry and storage together, and verify compatibility on a restored copy before resuming writes.
+The service preserves published photos, pending reviews and retained transaction or report evidence. A periodic job removes up to 50 registered, unused photos per pass after at least 24 hours. For an application rollback, pause uploads and cleanup, retain the registry and storage together, and verify compatibility on a restored copy before resuming writes.
 
 ## Development checks
 
