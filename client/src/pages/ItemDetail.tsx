@@ -76,6 +76,7 @@ export default function ItemDetail() {
         ) + "..."
       : undefined
   );
+  const [historyPage, setHistoryPage] = useState(1);
   const {
     data: deals,
     refetch: refetchDeals,
@@ -83,10 +84,14 @@ export default function ItemDetail() {
     isError: dealsError,
   } = trpc.deals.getByItem.useQuery(
     {
-      itemId,
+      itemId, page: 1,
     },
     { enabled: valid && isAuthenticated && !!item }
   );
+  const history = trpc.deals.getByItem.useQuery({itemId, page: historyPage}, {
+    enabled: valid && isAuthenticated && !!item && historyPage > 1,
+  });
+  const visibleHistory = historyPage === 1 ? deals : history.data;
   const { data: authenticatedSellerProfile } =
     trpc.user.getProfileById.useQuery(
       { userId: item?.sellerId ?? 0, itemId },
@@ -359,7 +364,10 @@ export default function ItemDetail() {
           {isAuthenticated && deals && deals.length > 0 && (
             <div className="mt-5 border-t pt-5">
               <h2 className="mb-2 font-semibold">Deal history</h2>
-              {deals.map(deal => (
+              {historyPage > 1 && history.isLoading && <p role="status">Loading history…</p>}
+              {historyPage > 1 && history.isError && <Button onClick={() => history.refetch()}>Retry history</Button>}
+              {visibleHistory?.length === 0 && <p>No older deals.</p>}
+              {visibleHistory?.map(deal => (
                 <div
                   key={deal.id}
                   className="flex flex-wrap justify-between gap-2 py-1 text-sm"
@@ -368,6 +376,8 @@ export default function ItemDetail() {
                   <span>{dealLabels[deal.status] || deal.status}</span>
                 </div>
               ))}
+              {historyPage > 1 && <Button variant="link" onClick={() => setHistoryPage(p => p-1)}>Newer deals</Button>}
+              {visibleHistory?.length === 25 && <Button variant="link" onClick={() => setHistoryPage(p => p+1)}>Older deals</Button>}
             </div>
           )}
           {!isSeller && isAuthenticated && (

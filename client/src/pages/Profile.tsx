@@ -1,3 +1,4 @@
+import { Pager, usePage } from "@/components/Pager";
 import { upiId, upiName } from "@shared/validation";
 import { endSession } from "@/lib/sessionLifecycle";
 import { sessions } from "@/lib/sessionStore";
@@ -36,8 +37,9 @@ export default function Profile() {
   const { data: serverProfile, isLoading: profileLoading } =
     trpc.user.getProfile.useQuery(undefined, { enabled: isAuthenticated });
 
+  const reviewsPage = usePage();
   const { data: userReviewsData } = trpc.reviews.getByUser.useQuery(
-    { userId: user?.id || 0 },
+    { userId: user?.id || 0, page: reviewsPage.page },
     { enabled: !!user?.id }
   );
 
@@ -335,6 +337,10 @@ export default function Profile() {
                   </p>
                 </div>
               ))}
+              <Pager label="Reviews" change={reviewsPage.setPage} info={{
+                page: reviewsPage.page, pages: Math.ceil(userReviewsData.trustScore.totalReviews / 10),
+                total: userReviewsData.trustScore.totalReviews,
+              }} />
             </div>
           </div>
         )}

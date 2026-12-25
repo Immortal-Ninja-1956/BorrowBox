@@ -41,7 +41,7 @@ const withItem = summary.extend({
 
 const itemHistory = summary.pick({ id: true, buyerId: true, status: true });
 
-export function offer(deal: Deal) {
+export function offer(deal: Pick<Deal, "id" | "buyerId" | "status">) {
   return itemHistory.parse(deal);
 }
 

@@ -1,3 +1,4 @@
+import { dashboardRouter, pageNumber } from "./dashboard";
 import * as view from "./responses";
 import { normalizeDestination, whatsappChallenges } from "./whatsapp";
 import { deleteAccount } from "./accounts";
@@ -81,6 +82,7 @@ async function listingPhoto(owner: number, input: { imageUrl?: string; mediaId?:
 }
 
 export const appRouter = router({
+  dashboard: dashboardRouter,
   system: systemRouter,
 
   auth: router({
@@ -160,8 +162,7 @@ export const appRouter = router({
 
         const completedDealsCount = await getCompletedDealsCountBySellerId(input.userId);
 
-        const allReviews = await getUserReviews(input.userId);
-        const reviews = allReviews.slice(0, 5);
+        const reviews = await getUserReviews(input.userId, 5);
         
         const reviewerIds = Array.from(new Set(reviews.map(r => r.reviewerId)));
         const reviewers = await getUsersByIds(reviewerIds);
@@ -483,7 +484,7 @@ export const appRouter = router({
         }
 
         const buyerId = ctx.user.id;
-        const otherDeals = await getDealsByItemId(input.itemId);
+        const otherDeals = await getDealsByItemId(input.itemId, buyerId);
         const hasExistingDeal = otherDeals.some(
           d => d.buyerId === buyerId && d.status !== "CANCELLED"
         );
@@ -528,24 +529,12 @@ export const appRouter = router({
       }),
 
     getByItem: protectedProcedure
-      .input(z.object({ itemId: recordId }))
+      .input(z.object({ itemId: recordId, page: pageNumber.optional() }))
       .query(async ({ ctx, input }) => {
-        const allDeals = await getDealsByItemId(input.itemId);
-        if (allDeals.length === 0) return [];
-
         const item = await getItemById(input.itemId);
-        if (!item) {
-          throw new PublicError({
-            code: "NOT_FOUND",
-            message: "Item not found",
-          });
-        }
-
-        if (ctx.user.id === item.sellerId) {
-          return allDeals.map(view.offer);
-        }
-
-        return allDeals.filter(d => d.buyerId === ctx.user.id).map(view.offer);
+        if (!item) throw new PublicError({ code: "NOT_FOUND", message: "Item not found" });
+        const buyer = ctx.user.id === item.sellerId ? undefined : ctx.user.id;
+        return (await getDealsByItemId(input.itemId, buyer, input.page)).map(view.offer);
       }),
 
     getBySeller: protectedProcedure.query(
@@ -831,9 +820,9 @@ export const appRouter = router({
       }),
 
     getByUser: publicProcedure
-      .input(z.object({ userId: recordId }))
+      .input(z.object({ userId: recordId, page: pageNumber.optional() }))
       .query(async ({ input }) => {
-        const reviews = await getUserReviews(input.userId);
+        const reviews = await getUserReviews(input.userId, 10, input.page);
         const trustScore = await getUserTrustScore(input.userId);
         return { reviews: view.publicReview.array().parse(reviews), trustScore };
       }),
@@ -841,7 +830,7 @@ export const appRouter = router({
 
   messages: router({
     getByDealId: protectedProcedure.output(view.message.array())
-      .input(z.object({ dealId: recordId }))
+      .input(z.object({ dealId: recordId, before: recordId.optional(), after: recordId.optional() }).refine(v => !(v.before && v.after)))
       .query(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
@@ -852,7 +841,7 @@ export const appRouter = router({
             message: "Not a participant in this deal",
           });
         }
-        return await getMessagesByDealId(input.dealId);
+        return await getMessagesByDealId(input.dealId, input);
       }),
 
     send: protectedProcedure

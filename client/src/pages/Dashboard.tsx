@@ -14,7 +14,23 @@ import {
 import { toast } from "sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { usePageMetadata } from "@/_core/hooks/usePageMetadata";
-import { URGENT_STATES } from "@/components/dashboard/Shared";
+import { MotionConfig } from "framer-motion";
+import { usePage, useClamp } from "@/components/Pager";
+import { keepPreviousData } from "@tanstack/react-query";
+
+function useHistory(role: "buyer" | "seller", enabled: boolean, poll: boolean) {
+  const current = usePage();
+  const past = usePage();
+  const query = trpc.dashboard.history.useQuery({ role, page: current.page, completed: past.page }, {
+    enabled, placeholderData: keepPreviousData,
+    refetchInterval: query => poll && !query.state.error && query.state.data?.polling ? 10000 : false,
+    refetchIntervalInBackground: false,
+  });
+  const result = query.isPlaceholderData ? undefined : query.data;
+  useClamp(current, result?.current);
+  useClamp(past, result?.past);
+  return { ...query, change: current.setPage, changePast: past.setPage };
+}
 
 const MyListings = React.lazy(
   () => import("@/components/dashboard/MyListings")
@@ -27,7 +43,7 @@ const BuyerDeals = React.lazy(
 );
 
 export default function Dashboard() {
-  const { isAuthenticated, user, loading: authLoading } = useAuth();
+  const { isAuthenticated, loading: authLoading } = useAuth();
   const [, setLocation] = useLocation();
 
   usePageMetadata(
@@ -38,44 +54,24 @@ export default function Dashboard() {
   const [tab, setTab] = useState("listings");
   const [openReviewDealId, setOpenReviewDealId] = useState<number | null>(null);
 
-  const {
-    data: deals,
-    isError: salesError,
-    isLoading,
-    refetch: refetchDeals,
-  } = trpc.deals.getBySeller.useQuery(undefined, {
-    enabled: isAuthenticated,
-    refetchInterval: query =>
-      tab === "listings" && query.state.data?.some(deal =>
-        deal.status === "DELIVERED" || deal.status === "CONFIRMED"
-      ) ? 10000 : false,
-    refetchIntervalInBackground: false,
+  const sales = useHistory("seller", isAuthenticated, tab === "listings");
+  const purchases = useHistory("buyer", isAuthenticated, false);
+  const inventory = usePage();
+  const listings = trpc.dashboard.listings.useQuery({ page: inventory.page }, {
+    enabled: isAuthenticated, placeholderData: keepPreviousData,
   });
-
-  const {
-    data: buyerDeals,
-    isError: purchasesError,
-    isLoading: isBuyerLoading,
-    refetch: refetchBuyerDeals,
-  } = trpc.deals.getByBuyer.useQuery(undefined, { enabled: isAuthenticated });
-
-  const {
-    data: sellerItems,
-    isError: itemsError,
-    isLoading: itemsLoading,
-    refetch: refetchItems,
-  } = trpc.items.getBySeller.useQuery(
-    { sellerId: user?.id || 0 },
-    { enabled: isAuthenticated && !!user?.id }
-  );
+  useClamp(inventory, listings.isPlaceholderData ? undefined : listings.data);
+  const deals = sales.data?.rows;
+  const buyerDeals = purchases.data?.rows;
+  const sellerItems = listings.data?.rows;
 
   // Proactive review nudge for PAID deals
   useEffect(() => {
     if (!buyerDeals && !deals) return;
 
     // Find any PAID deal where the user is buyer or seller that hasn't been nudged yet
-    const paidBuyerDeal = buyerDeals?.find(d => d.status === "PAID");
-    const paidSellerDeal = deals?.find(d => d.status === "PAID");
+    const paidBuyerDeal = buyerDeals?.find(d => d.status === "PAID" && !d.reviewed);
+    const paidSellerDeal = deals?.find(d => d.status === "PAID" && !d.reviewed);
 
     const dealToNudge = paidBuyerDeal || paidSellerDeal;
     if (dealToNudge) {
@@ -127,12 +123,7 @@ export default function Dashboard() {
     }
   }, [buyerDeals, deals]);
 
-  const itemsListed = sellerItems?.length || 0;
-  const activeDeals =
-    deals?.filter(d => d.status !== "PAID" && d.status !== "CANCELLED")
-      .length || 0;
-
-  if (authLoading || isLoading || isBuyerLoading || itemsLoading) {
+  if (authLoading || sales.isLoading || purchases.isLoading || listings.isLoading) {
     return (
       <div className="container py-10 space-y-6" role="status">
         <span className="sr-only">Loading dashboard</span>
@@ -163,45 +154,24 @@ export default function Dashboard() {
     );
   }
 
-  const urgentCount =
-    (deals ? deals.filter(d => URGENT_STATES.includes(d.status)).length : 0) +
-    (buyerDeals
-      ? buyerDeals.filter(d => URGENT_STATES.includes(d.status)).length
-      : 0);
-
+  if (!sales.data || !purchases.data || !listings.data || sales.isError || purchases.isError || listings.isError) {
+    return <div className="container py-12 space-y-4">
+      <p role="alert">We couldn't load your dashboard. Please try again.</p>
+      <Button onClick={() => {
+        for (const query of [sales, purchases, listings]) if (query.isError) void query.refetch();
+      }}>Try again</Button>
+    </div>;
+  }
+  const urgentCount = sales.data.urgent + purchases.data.urgent;
   const metrics = [
-    ["Listings", itemsListed],
-    ["Active sales", activeDeals],
-    [
-      "Active purchases",
-      buyerDeals?.filter(d => !["PAID", "CANCELLED"].includes(d.status))
-        .length || 0,
-    ],
-    [
-      "Completed deals",
-      (deals?.filter(d => d.status === "PAID").length || 0) +
-        (buyerDeals?.filter(d => d.status === "PAID").length || 0),
-    ],
+    ["Listings", listings.data.total],
+    ["Active sales", sales.data.current.total],
+    ["Active purchases", purchases.data.current.total],
+    ["Completed deals", sales.data.past.total + purchases.data.past.total],
   ] as const;
 
-  if (salesError || purchasesError || itemsError) {
-    return (
-      <div className="container py-12 space-y-4">
-        <p role="alert">We couldn't load your dashboard. Please try again.</p>
-        <Button
-          onClick={() => {
-            if (salesError) void refetchDeals();
-            if (purchasesError) void refetchBuyerDeals();
-            if (itemsError) void refetchItems();
-          }}
-        >
-          Try again
-        </Button>
-      </div>
-    );
-  }
-
   return (
+    <MotionConfig reducedMotion="user">
     <div className="container py-8 sm:py-12">
       <header className="flex flex-wrap items-center justify-between gap-5 mb-8">
         <div>
@@ -271,7 +241,7 @@ export default function Dashboard() {
             >
               <MyListings
                 sellerItems={sellerItems || []}
-                refetchItems={refetchItems}
+                info={listings.data} change={inventory.setPage} refetchItems={listings.refetch}
               />
             </Suspense>
           </div>
@@ -288,8 +258,8 @@ export default function Dashboard() {
               <SellerDeals
                 deals={deals || []}
                 sellerItems={sellerItems || []}
-                refetchDeals={refetchDeals}
-                refetchItems={refetchItems}
+                refetchDeals={sales.refetch} paging={{ ...sales.data, change: sales.change, changePast: sales.changePast }}
+                refetchItems={listings.refetch}
                 openReviewDealId={openReviewDealId}
                 setOpenReviewDealId={setOpenReviewDealId}
               />
@@ -311,7 +281,7 @@ export default function Dashboard() {
             >
               <BuyerDeals
                 buyerDeals={buyerDeals || []}
-                refetchBuyerDeals={refetchBuyerDeals}
+                refetchBuyerDeals={purchases.refetch} paging={{ ...purchases.data, change: purchases.change, changePast: purchases.changePast }}
                 openReviewDealId={openReviewDealId}
                 setOpenReviewDealId={setOpenReviewDealId}
               />
@@ -320,5 +290,6 @@ export default function Dashboard() {
         </TabsContent>
       </Tabs>
     </div>
+    </MotionConfig>
   );
 }

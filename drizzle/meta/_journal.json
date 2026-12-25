@@ -71,6 +71,13 @@
       "when": 1798170000009,
       "tag": "0009_publication_review",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798170000010,
+      "tag": "0010_history_pages",
+      "breakpoints": true
     }
   ]
 }

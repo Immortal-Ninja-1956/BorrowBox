@@ -1,12 +1,10 @@
 import { Toaster } from "@/components/ui/sonner";
-import { TooltipProvider } from "@/components/ui/tooltip";
 import NotFound from "@/pages/NotFound";
 import { Route, Switch, useLocation } from "wouter";
 import ErrorBoundary from "./components/ErrorBoundary";
 import Navbar from "./components/Navbar";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import Home from "./pages/Home";
-import { MotionConfig } from "framer-motion";
 import { lazy, Suspense, useEffect, useRef } from "react";
 
 const Login = lazy(() => import("./pages/Login"));
@@ -78,9 +76,7 @@ import OfflineBanner from "./components/OfflineBanner";
 function App() {
   return (
     <ErrorBoundary>
-      <MotionConfig reducedMotion="user">
         <ThemeProvider defaultTheme="light" switchable>
-          <TooltipProvider>
             <a
               href="#main"
               className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:bg-card focus:p-3"
@@ -91,9 +87,7 @@ function App() {
             <Toaster position="bottom-right" />
             <Navbar />
             <Router />
-          </TooltipProvider>
         </ThemeProvider>
-      </MotionConfig>
     </ErrorBoundary>
   );
 }

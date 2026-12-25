@@ -387,6 +387,41 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     return { sell, buy, third, key, itemId, dealId, deliver, item, deal, seller, buyer, other };
   }
 
+  it("bounds large histories, preserves cursor ties and clamps shrinking pages", async () => {
+    const f = await fixture();
+    await sql`INSERT INTO messages ("dealId","senderId",text)
+      SELECT ${f.dealId},${f.buyer.id},'fixture '||n FROM generate_series(1,3000) n`;
+    const all = (await sql`SELECT id,"senderId",text,"createdAt" FROM messages WHERE "dealId"=${f.dealId} ORDER BY "createdAt",id`)
+      .map(row => ({...row, createdAt: new Date(row.createdAt + "Z")}));
+    const latest = await f.buy.messages.getByDealId(f.key);
+    expect(latest).toEqual([...all.slice(-50)]);
+    expect(JSON.stringify(latest).length).toBeLessThan(JSON.stringify(all).length / 50);
+    expect(await f.buy.messages.getByDealId({...f.key,before:latest[0].id})).toEqual([...all.slice(-100,-50)]);
+    const after = latest.at(-1)!.id;
+    expect(await f.buy.messages.getByDealId({...f.key,after})).toEqual([]);
+    await f.sell.messages.send({...f.key,text:"new"});
+    expect(await f.buy.messages.getByDealId({...f.key,after})).toMatchObject([{text:"new"}]);
+    await expect(f.third.messages.getByDealId({...f.key,after})).rejects.toMatchObject({code:"FORBIDDEN"});
+    await sql`WITH listings AS (
+      INSERT INTO items ("sellerId",title,amount)
+      SELECT ${f.seller.id},'history '||n,25 FROM generate_series(1,3000) n RETURNING id
+    ) INSERT INTO deals ("itemId","sellerId","buyerId",amount)
+      SELECT id,${f.seller.id},${f.buyer.id},25 FROM listings`;
+    const inventory = await f.sell.dashboard.listings({page:501});
+    expect(inventory.rows).toHaveLength(1);
+    await sql`UPDATE items SET "deletedAt"=now() WHERE id=${inventory.rows[0].id}`;
+    expect(await f.sell.dashboard.listings({page:501})).toMatchObject({page:500,total:3000});
+    const request = { role:"buyer" as const, page:601, completed:1 };
+    const end = await f.buy.dashboard.history(request);
+    expect(end.rows).toHaveLength(1);
+    await f.buy.deals.cancel({dealId:end.rows[0].id});
+    const clamped = await f.buy.dashboard.history(request);
+    expect(clamped.current).toMatchObject({page:600,total:3000});
+    expect(clamped.rows).toHaveLength(5);
+    expect(JSON.stringify(clamped)).not.toMatch(/pinEncrypted|pinHash|test@upi/);
+    expect((await f.sell.dashboard.history({...request,role:"seller"})).current.page).toBe(600);
+  }, 20000);
+
   it("projects session, self, public and admin identities separately", async () => {
     const { sell, third, seller } = await fixture();
     const guest = appRouter.createCaller({ user: null } as TrpcContext);

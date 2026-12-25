@@ -30,7 +30,6 @@ import {
   AlertDialogCancel,
 } from "@/components/ui/alert-dialog";
 import { DealChat } from "@/components/DealChat";
-import { useAuth } from "@/_core/hooks/useAuth";
 import DealTimeline from "./DealTimeline";
 import {
   CheckCircle2,
@@ -73,24 +72,6 @@ export const statusLabels: Record<string, string> = {
   DISPUTED: "Disputed",
   NEEDS_ATTENTION: "Needs Attention",
 };
-export const URGENT_STATES = [
-  "DISPUTED",
-  "NEEDS_ATTENTION",
-  "DELIVERED",
-  "CONFIRMED",
-];
-
-export const sortDeals = (dealList: any[]) => {
-  return [...dealList].sort((a, b) => {
-    const aUrgent = URGENT_STATES.includes(a.status) ? 1 : 0;
-    const bUrgent = URGENT_STATES.includes(b.status) ? 1 : 0;
-    if (aUrgent !== bUrgent) return bUrgent - aUrgent;
-    if (a.status === "PAID" && b.status !== "PAID") return 1;
-    if (b.status === "PAID" && a.status !== "PAID") return -1;
-    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-  });
-};
-
 export function ReviewModal({
   deal,
   isBuyer = false,
@@ -113,17 +94,13 @@ export function ReviewModal({
     }
   }, [triggerOpen, onTriggerOpenHandled]);
 
-  const { data: reviews, refetch } = trpc.reviews.getByDeal.useQuery(
-    { dealId: deal.id },
-    { enabled: deal.status === "PAID" }
-  );
-  const { user } = useAuth();
+  const utils = trpc.useUtils();
 
   const createReviewMutation = trpc.reviews.create.useMutation({
     onSuccess: () => {
       toast.success("Review submitted successfully!");
       setIsOpen(false);
-      refetch();
+      void utils.dashboard.history.invalidate();
     },
     onError: err => {
       toast.error("Failed to submit review: " + err.message);
@@ -132,7 +109,7 @@ export function ReviewModal({
 
   if (deal.status !== "PAID") return null;
 
-  const hasReviewed = reviews?.some((r: any) => r.reviewerId === user?.id);
+  const hasReviewed = deal.reviewed || createReviewMutation.isSuccess;
 
   if (hasReviewed) {
     return (
@@ -227,8 +204,8 @@ export function DealCard({
         colors: ["#10b981", "#6366f1", "#f59e0b", "#3b82f6"],
       });
       toast.success("Deal completed successfully!");
-      trpcContext.deals.getBySeller.invalidate();
-      trpcContext.items.getBySeller.invalidate();
+      trpcContext.dashboard.history.invalidate();
+      trpcContext.dashboard.listings.invalidate();
     },
     onError: err => {
       setShakeError(true);
@@ -240,7 +217,7 @@ export function DealCard({
   const raiseDisputeMutation = trpc.deals.raiseDispute.useMutation({
     onSuccess: () => {
       toast.success("Dispute raised. The deal is now frozen.");
-      trpcContext.deals.getBySeller.invalidate();
+      trpcContext.dashboard.history.invalidate();
     },
     onError: err => {
       toast.error(err.message);

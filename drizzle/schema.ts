@@ -86,6 +86,7 @@ export const items = pgTable("items", {
   deletedAt: timestamp("deletedAt"),
 }, (table) => {
   return {
+    sellerIdHistory: index("inventory_history").on(table.sellerId, table.createdAt, table.id),
     valid: check("items_valid", sql`${table.title} ~ '[^[:space:]]' AND ${table.amount} > 0 AND ${table.amount} <> 'NaN'
       AND char_length(${table.description}) <= 4000 AND (${table.category} IS NULL OR ${table.category} ~ '[^[:space:]]')`),
     media: index("items_media").on(table.imageUrl),
@@ -126,6 +127,8 @@ export const deals = pgTable("deals", {
   updatedAt: timestamp("updatedAt").defaultNow().$onUpdate(() => new Date()).notNull(),
 }, (table) => {
   return {
+    buyerIdHistory: index("purchase_history").on(table.buyerId, table.createdAt, table.id),
+    sellerIdHistory: index("sale_history").on(table.sellerId, table.createdAt, table.id),
     media: index("deals_media").on(table.listingPhoto),
     buyerIdStatusIdx: index("deals_buyerId_status_idx").on(table.buyerId, table.status),
     oneInterest: uniqueIndex("interests_once").on(table.itemId, table.buyerId)
@@ -157,6 +160,7 @@ export const reviews = pgTable("reviews", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 }, t => ({
   once: uniqueIndex("reviews_once").on(t.dealId, t.reviewerId),
+  history: index("recipient_history").on(t.revieweeId, t.createdAt, t.id),
   recipient: index("reviews_by_recipient").on(t.revieweeId),
   valid: check("reviews_valid", sql`${t.rating} between 1 and 5 AND char_length(${t.comment}) <= 2000`),
 }));
@@ -174,7 +178,7 @@ export const messages = pgTable("messages", {
     .references(() => users.id, { onDelete: "cascade" }),
   text: text("text").notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
-});
+}, table => [index("chat_history").on(table.dealId, table.createdAt, table.id)]);
 
 export type Message = typeof messages.$inferSelect;
 export type InsertMessage = typeof messages.$inferInsert;

@@ -1,11 +1,12 @@
-import { useState } from "react";
+import { Pager, type DealPages } from "../Pager";
 import { Button } from "@/components/ui/button";
 import { useLocation } from "wouter";
-import { DealCard, statusFlow, statusLabels, sortDeals } from "./Shared";
+import { DealCard, statusFlow, statusLabels } from "./Shared";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 
 export default function SellerDeals({
+  paging,
   deals,
   sellerItems,
   refetchDeals,
@@ -13,6 +14,7 @@ export default function SellerDeals({
   openReviewDealId,
   setOpenReviewDealId,
 }: {
+  paging: DealPages;
   deals: any[];
   sellerItems: any[];
   refetchDeals: () => void;
@@ -21,61 +23,29 @@ export default function SellerDeals({
   setOpenReviewDealId: (id: number | null) => void;
 }) {
   const [, setLocation] = useLocation();
-  const [page, setPage] = useState(1);
-  const itemsPerPage = 5;
 
-  const trpcContext = trpc.useUtils();
+
 
   const updateStatusMutation = trpc.deals.updateStatus.useMutation({
-    onMutate: async newVar => {
-      await trpcContext.deals.getBySeller.cancel();
-      const previousDeals = trpcContext.deals.getBySeller.getData();
-      trpcContext.deals.getBySeller.setData(undefined, (old: any) => {
-        if (!old) return [];
-        return old.map((d: any) =>
-          d.id === newVar.dealId ? { ...d, status: newVar.status } : d
-        );
-      });
-      return { previousDeals };
-    },
     onSuccess: () => {
       toast.success("Deal status updated!");
     },
-    onError: (error, _newVar, context) => {
-      if (context?.previousDeals) {
-        trpcContext.deals.getBySeller.setData(undefined, context.previousDeals);
-      }
+    onError: error => {
       toast.error("Failed to update status: " + error.message);
     },
     onSettled: () => {
-      trpcContext.deals.getBySeller.invalidate();
       refetchDeals();
     },
   });
 
   const cancelDealMutation = trpc.deals.cancel.useMutation({
-    onMutate: async newVar => {
-      await trpcContext.deals.getBySeller.cancel();
-      const previousDeals = trpcContext.deals.getBySeller.getData();
-      trpcContext.deals.getBySeller.setData(undefined, (old: any) => {
-        if (!old) return [];
-        return old.map((d: any) =>
-          d.id === newVar.dealId ? { ...d, status: "CANCELLED" } : d
-        );
-      });
-      return { previousDeals };
-    },
     onSuccess: () => {
       toast.success("Deal cancelled successfully!");
     },
-    onError: (error, _newVar, context) => {
-      if (context?.previousDeals) {
-        trpcContext.deals.getBySeller.setData(undefined, context.previousDeals);
-      }
+    onError: error => {
       toast.error("Failed to cancel deal: " + error.message);
     },
     onSettled: () => {
-      trpcContext.deals.getBySeller.invalidate();
       refetchDeals();
       refetchItems();
     },
@@ -99,16 +69,8 @@ export default function SellerDeals({
     );
   }
 
-  const activeDealsList = sortDeals(
-    deals.filter(d => d.status !== "CANCELLED" && d.status !== "PAID")
-  );
-  const paginatedActiveDeals = activeDealsList.slice(
-    (page - 1) * itemsPerPage,
-    page * itemsPerPage
-  );
-  const totalPages = Math.ceil(activeDealsList.length / itemsPerPage);
-
-  const completedDealsList = sortDeals(deals.filter(d => d.status === "PAID"));
+  const paginatedActiveDeals = deals.filter(d => d.status !== "PAID");
+  const completedDealsList = deals.filter(d => d.status === "PAID");
 
   return (
     <div className="space-y-6">
@@ -133,36 +95,14 @@ export default function SellerDeals({
         />
       ))}
 
-      {totalPages > 1 && (
-        <div className="flex flex-wrap justify-center gap-2 mt-8">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setPage(p => Math.max(1, p - 1))}
-            disabled={page === 1}
-          >
-            Previous
-          </Button>
-          <span className="flex items-center text-sm text-muted-foreground">
-            Page {page} of {totalPages}
-          </span>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setPage(p => Math.min(totalPages, p + 1))}
-            disabled={page === totalPages}
-          >
-            Next
-          </Button>
-        </div>
-      )}
+      <Pager label="SellerDeals" info={paging.current} change={paging.change} />
 
       {completedDealsList.length > 0 && (
         <details className="group border border-border/40 rounded-xl overflow-hidden bg-card/20 mt-8">
           <summary className="px-6 py-4 font-bold cursor-pointer flex items-center justify-between text-muted-foreground hover:bg-card/40 transition-colors list-none [&::-webkit-details-marker]:hidden">
             Completed sales
             <span className="text-xs font-semibold bg-muted px-2 py-0.5 rounded-full">
-              {completedDealsList.length}
+              {paging.past.total}
             </span>
           </summary>
           <div className="p-4 space-y-4 border-t border-border/40">
@@ -187,6 +127,7 @@ export default function SellerDeals({
               />
             ))}
           </div>
+          <Pager label="Completed SellerDeals" info={paging.past} change={paging.changePast} />
         </details>
       )}
     </div>

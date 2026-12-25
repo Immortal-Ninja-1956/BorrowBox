@@ -209,7 +209,7 @@ export async function getItemsBySellerId(sellerId: number) {
   return await db
     .select()
     .from(items)
-    .where(and(eq(items.sellerId, sellerId), isNull(items.deletedAt)));
+    .where(and(eq(items.sellerId, sellerId), isNull(items.deletedAt))).orderBy(desc(items.createdAt), desc(items.id)).limit(50);
 }
 
 
@@ -667,11 +667,12 @@ export async function getDealById(dealId: number) {
   return result.length > 0 ? participantDeal({ ...result[0].deal, item: result[0].item }) : null;
 }
 
-export async function getDealsByItemId(itemId: number) {
+export async function getDealsByItemId(itemId: number, buyerId?: number, page = 1) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-  const rows = await db.select().from(deals).where(eq(deals.itemId, itemId));
-  return rows.map(participantDeal);
+  return db.select({id: deals.id, buyerId: deals.buyerId, status: deals.status}).from(deals)
+    .where(and(eq(deals.itemId, itemId), buyerId ? eq(deals.buyerId, buyerId) : undefined))
+    .orderBy(desc(ne(deals.status,"CANCELLED")), desc(deals.id)).limit(25).offset((page-1)*25);
 }
 
 export async function getDealsBySellerId(sellerId: number) {
@@ -684,7 +685,7 @@ export async function getDealsBySellerId(sellerId: number) {
     })
     .from(deals)
     .innerJoin(items, eq(deals.itemId, items.id))
-    .where(eq(deals.sellerId, sellerId));
+    .where(eq(deals.sellerId, sellerId)).orderBy(desc(deals.createdAt), desc(deals.id)).limit(50);
   return results.map(r => participantDeal({ ...r.deal, item: r.item }));
 }
 
@@ -713,7 +714,7 @@ export async function getDealsByBuyerId(buyerId: number) {
     })
     .from(deals)
     .innerJoin(items, eq(deals.itemId, items.id))
-    .where(eq(deals.buyerId, buyerId));
+    .where(eq(deals.buyerId, buyerId)).orderBy(desc(deals.createdAt), desc(deals.id)).limit(50);
   return results.map(r => participantDeal({ ...r.deal, item: r.item }));
 }
 
@@ -854,14 +855,14 @@ export async function getReviewsByDealId(dealId: number) {
   return await db.select().from(reviews).where(eq(reviews.dealId, dealId));
 }
 
-export async function getUserReviews(userId: number) {
+export async function getUserReviews(userId: number, size = 10, page = 1) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
   return await db
     .select()
     .from(reviews)
     .where(eq(reviews.revieweeId, userId))
-    .orderBy(desc(reviews.createdAt));
+    .orderBy(desc(reviews.createdAt), desc(reviews.id)).limit(size).offset((page - 1) * size);
 }
 
 export async function getUserTrustScore(userId: number) {
@@ -880,21 +881,28 @@ export async function getUserTrustScore(userId: number) {
 
 // Messages
 
-export async function getMessagesByDealId(dealId: number) {
+export async function getMessagesByDealId(dealId: number, cursor: {after?: number; before?: number} = {}) {
   const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  return await db
-    .select()
-    .from(messages)
-    .where(eq(messages.dealId, dealId))
-    .orderBy(asc(messages.createdAt));
+  const anchor = cursor.after ?? cursor.before;
+  const order = cursor.after ? asc : desc;
+  const edge = cursor.after ? sql`>` : sql`<`;
+  // Compare in PostgreSQL to preserve timestamp precision across page boundaries.
+  const rows = await db.select().from(messages).where(and(eq(messages.dealId, dealId),
+    anchor ? sql`(${messages.createdAt}, ${messages.id}) ${edge}
+      (select "createdAt", id from messages where "dealId"=${dealId} and id=${anchor})` : undefined
+  )).orderBy(order(messages.createdAt), order(messages.id)).limit(50);
+  return cursor.after ? rows : rows.reverse();
 }
 
 export async function createMessage(data: InsertMessage) {
   const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  const result = await db.insert(messages).values(data).returning({ insertId: messages.id });
-  return result[0].insertId;
+  return db.transaction(async tx => {
+    // Allocate the cursor after earlier sends on this conversation have committed.
+    await tx.select({id:deals.id}).from(deals).where(eq(deals.id, data.dealId)).for("update");
+    const [row] = await tx.insert(messages).values({ ...data, createdAt: sql`clock_timestamp()` })
+      .returning({ insertId: messages.id });
+    return row.insertId;
+  });
 }
 
 // ─── Admin ────────────────────────────────────────────────────────────────────
@@ -1143,7 +1151,7 @@ export async function getAllItemRejectionsAdmin() {
     })
     .from(item_rejections)
     .innerJoin(sellers, eq(item_rejections.userId, sellers.id))
-    .orderBy(desc(item_rejections.createdAt));
+    .orderBy(desc(item_rejections.createdAt), desc(item_rejections.id)).limit(100);
 }
 
 export function dismissRejection(rejectionId: number, adminId: number) {

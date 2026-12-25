@@ -28,34 +28,58 @@ export function DealChat({
 
   const isTerminal = dealStatus === "PAID" || dealStatus === "CANCELLED";
 
-  // Poll for new messages with exponential backoff (5s -> 10s -> 30s), disable if terminal
-  const {
-    data: messages,
-    isLoading,
-    isError,
-    refetch,
-  } = trpc.messages.getByDealId.useQuery(
-    { dealId },
-    {
-      refetchInterval: query => {
-        if (isTerminal) return false;
-        const updates = query.state?.dataUpdateCount ?? 0;
-        if (updates <= 5) return 5000;
-        if (updates <= 12) return 10000;
-        return 30000;
-      },
-      refetchIntervalInBackground: false,
-    }
-  );
-
+  const [history, setHistory] = useState<number[]>([]);
+  const before = history.at(-1);
+  const utils = trpc.useUtils();
+  const { data: messages, isLoading, isError, refetch } =
+    trpc.messages.getByDealId.useQuery({ dealId, before }, {
+      staleTime: 0, gcTime: 60000, refetchOnMount: "always",
+    });
+  const [pollFailed, setPollFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const updates = useRef(0);
   const input = useRef<HTMLTextAreaElement>(null);
   const followLatest = useRef(true);
-  const utils = trpc.useUtils();
+
+  // Keep one live window. A reader browsing older history can jump back
+  // without retaining every earlier page or letting polls move their place.
+  useEffect(() => {
+    if (before || isTerminal || !messages || isError) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const after = messages.at(-1)?.id;
+    async function poll() {
+      try {
+        const batch = await utils.messages.getByDealId.fetch({ dealId, after }, {
+          staleTime: 0, gcTime: 60000,
+        });
+        if (disposed) return;
+        setPollFailed(false);
+        updates.current++;
+        if (batch.length) {
+          utils.messages.getByDealId.setData({ dealId, before: undefined }, old => {
+            if (old?.at(-1)?.id !== after) return old;
+            return [...(old ?? []), ...batch].slice(-100);
+          });
+        } else schedule();
+      } catch {
+        if (!disposed) setPollFailed(true);
+      }
+    }
+    function schedule() {
+      timer = setTimeout(poll, updates.current < 5 ? 5000 : updates.current < 12 ? 10000 : 30000);
+    }
+    if (retry && pollFailed) void poll();
+    else schedule();
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [messages, before, dealId, isTerminal, isError, retry, utils]);
+
   const sendMessage = trpc.messages.send.useMutation({
     onSuccess: (_, sent) => {
       setText(draft => (draft.trim() === sent.text ? "" : draft));
       followLatest.current = true;
-      void utils.messages.getByDealId.invalidate({ dealId });
+      setHistory([]);
+      void utils.messages.getByDealId.invalidate({ dealId }, { refetchType: "active" });
     },
   });
 
@@ -83,6 +107,21 @@ export function DealChat({
         Review messages and arrange a pickup. Press Shift and Enter for a new
         line.
       </DialogDescription>
+      <div className="flex flex-wrap justify-center">
+        {messages && messages.length >= 50 && <Button variant="link" onClick={() => {
+          followLatest.current = false;
+          setHistory(stack => [...stack, messages[0].id]);
+        }}>Older messages</Button>}
+        {history.length > 1 && <Button variant="link" onClick={() => setHistory(stack => stack.slice(0,-1))}>
+          Newer messages
+        </Button>}
+        {before && <Button variant="link" onClick={() => {
+          followLatest.current = true;
+          setHistory([]);
+        }}>Latest messages</Button>}
+        {((pollFailed && !before) || (isError && messages)) && <Button variant="link"
+          onClick={() => { if (isError) void refetch(); else setRetry(n => n+1); }}>Updates paused. Retry</Button>}
+      </div>
       <div
         role="log"
         aria-label="Conversation"
@@ -112,7 +151,7 @@ export function DealChat({
               className="size-8 text-muted-foreground"
               aria-hidden="true"
             />
-            <p>No messages yet</p>
+            <p>{before ? "No earlier messages" : "No messages yet"}</p>
           </div>
         ) : (
           messages.map(msg => {

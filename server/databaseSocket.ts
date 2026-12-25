@@ -7,5 +7,8 @@ export function databaseSocket({ host, port }: { host: string; port: number }, t
   const socket = createConnection({ host, port });
   socket.setKeepAlive(true, 60000);
   socket.setTimeout(timeout, () => socket.destroy(new Error("Database network timeout")));
-  return Duplex.from({ readable: socket, writable: socket });
+  // postgres.js checks readyState before writing Terminate and ending the stream.
+  return Object.defineProperty(Duplex.from({ readable: socket, writable: socket }), "readyState", {
+    get: () => socket.readyState,
+  });
 }
