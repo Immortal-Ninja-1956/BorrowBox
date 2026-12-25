@@ -26,6 +26,18 @@ export function canParticipantCancel(status: Status) {
   return !isDealFrozen(status) && isValidDealTransition(status, "CANCELLED");
 }
 
+export const disputeLimit = 3;
+
+export function canRaiseDispute(status: Status, count: number) {
+  return count < disputeLimit && isValidDealTransition(status, "DISPUTED");
+}
+
+export function pinRecovery(eligible: boolean) {
+  return eligible
+    ? "Use Raise a Problem to request independent review."
+    : "The dispute limit has been reached. Contact BorrowBox support for manual review.";
+}
+
 // A previous receipt alone cannot authorize completion during a freeze.
 export function canCompleteDeal(deal: Pick<Deal, "buyerConfirmed" | "status">) {
   return deal.buyerConfirmed === 1 && isValidDealTransition(deal.status, "PAID");

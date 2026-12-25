@@ -581,7 +581,7 @@ describe.skipIf(!url)("PostgreSQL authentication and account lifecycle", () => {
     await sql`INSERT INTO reviews ("dealId","reviewerId","revieweeId",rating,role)
       VALUES (${deal.id},${buyer.id},${user.id},5,'buyer')`;
     await caller.user.deleteAccount({ confirm: "DELETE" });
-    await updateUserProfile(user.id, { upiName: "stale" });
+    await expect(updateUserProfile(user.id, { upiName: "stale" })).rejects.toMatchObject({ code: "FORBIDDEN" });
     const [deleted] = await sql`SELECT * FROM users WHERE id=${user.id}`;
     expect(deleted).toMatchObject({ ...reservation(a.email), providerId: a.sub, isBanned: 1, name: "Deleted User",
       upiId: null, upiName: null, whatsapp: null, resetToken: null, isEmailVerified: 0 });

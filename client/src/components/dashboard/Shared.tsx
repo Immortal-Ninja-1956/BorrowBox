@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
-import { canCompleteDeal, canParticipantCancel, isValidDealTransition } from "@shared/dealLifecycle";
+import { canCompleteDeal, canParticipantCancel, isValidDealTransition, pinRecovery } from "@shared/dealLifecycle";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -196,7 +196,7 @@ export function DealCard({
           </AlertDialog>
         )}
 
-        {isValidDealTransition(deal.status, "DISPUTED") && (
+        {deal.canRaiseDispute && (
           <AlertDialog>
             <AlertDialogTrigger asChild>
               <Button
@@ -325,8 +325,7 @@ export function DealCard({
           {isLocked ? (
             <div className="bg-red-500/10 border border-red-500/20 rounded-xl p-4 mb-4">
               <p className="text-red-900 dark:text-red-200 text-sm font-semibold">
-                PIN entry is locked due to too many failed attempts. Please use
-                the "Raise a Problem" button above to dispute and reset the PIN.
+                PIN entry is locked. {pinRecovery(deal.canRaiseDispute)}
               </p>
             </div>
           ) : isSuccess ? (

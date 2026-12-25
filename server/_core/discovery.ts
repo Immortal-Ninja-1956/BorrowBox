@@ -1,7 +1,7 @@
 import { Router } from "express";
-import { and, asc, eq, isNull, count } from "drizzle-orm";
+import { and, asc, eq, count } from "drizzle-orm";
 import { items } from "../../drizzle/schema";
-import { getDb } from "../db";
+import { getDb, visibleListing } from "../db";
 import { logFailure } from "./errors";
 
 const privatePaths = [
@@ -41,7 +41,7 @@ export function discovery(origin: string) {
   router.get(["/sitemap.xml", "/sitemaps/:page.xml"], async (req, res) => {
     try {
       const db = await getDb();
-      const visible = and(eq(items.status, "OPEN"), isNull(items.deletedAt));
+      const visible = and(eq(items.status, "OPEN"), visibleListing());
       const raw = req.params.page;
       const page = raw === undefined ? 0 : Number(raw);
       if (

@@ -1,11 +1,11 @@
 import { Router } from "express";
 import path from "node:path";
-import { eq, and, isNull } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import { items, item_rejections, mediaAssets } from "../drizzle/schema";
-import { getDb } from "./db";
+import { getDb, visibleListing } from "./db";
 import { authenticateRequest } from "./_core/auth";
 import { fetchPrivatePhoto } from "./storage";
-import { logFailure } from "./_core/errors";
+import { authenticationStatus, logFailure } from "./_core/errors";
 import { failedAuthLimit } from "./_core/limiter";
 
 export const photos = Router();
@@ -24,9 +24,15 @@ photos.get("/uploads/:file", failedAuthLimit, async (req, res) => {
     const [asset] = await db.select().from(mediaAssets).where(eq(mediaAssets.url, url));
     if (asset?.deleting) return deny();
     const [published] = await db.select({id:items.id}).from(items)
-      .where(and(eq(items.imageUrl,url),isNull(items.deletedAt))).limit(1);
+      .where(and(eq(items.imageUrl,url),visibleListing())).limit(1);
     if (!published) {
-      const actor = await authenticateRequest(req).catch(() => null);
+      let actor;
+      try {
+        actor = await authenticateRequest(req);
+      } catch (error) {
+        res.sendStatus(authenticationStatus(error));
+        return;
+      }
       if (!actor && req.headers.authorization) { res.sendStatus(401); return; }
       if (!actor || actor.isBanned || actor.deletedAt) return deny();
       if (!asset || actor.id !== asset.ownerId) {

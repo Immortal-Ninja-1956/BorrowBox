@@ -26,6 +26,23 @@ vi.mock("@/lib/trpc", () => {
 });
 
 describe("Deal handoff screens", () => {
+  it.each([2, 3])("shows applicable recovery after %i disputes", disputeCount => {
+    const deal = {
+      id: 1, buyerId: 2, sellerId: 3, status: "CONFIRMED", buyerConfirmed: 1,
+      amount: "15.00", item: { title: "Book", status: "DELIVERED" },
+      pinAttempts: 3, pinLockedAt: new Date(), disputeCount, canRaiseDispute: disputeCount < 3,
+    };
+    readDeal.mockReturnValue({ data: deal });
+    for (const children of [createElement(BuyerConfirmation), createElement(DealCard, {
+      deal, statusFlow, statusLabels, onStatusUpdate: vi.fn(), onCancel: vi.fn(), isUpdating: false,
+    })]) {
+      const html = renderToStaticMarkup(createElement(Router, { ssrPath: "/", children }));
+      expect(html.includes("Raise a Problem")).toBe(disputeCount < 3);
+      expect(html.includes("manual review")).toBe(disputeCount === 3);
+      expect(html).not.toContain("Reveal my PIN");
+    }
+  });
+
   it.each([
     ["DELIVERED", 0, false],
     ["CONFIRMED", 0, false],

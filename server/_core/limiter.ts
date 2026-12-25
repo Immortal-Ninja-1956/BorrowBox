@@ -2,19 +2,19 @@ import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { ipKeyGenerator, rateLimit } from "express-rate-limit";
 import type { TrpcContext } from "./context";
-import { PublicError } from "./errors";
+import { PublicError, logFailure } from "./errors";
 import { getDb } from "../db";
 
 // A coarse, per-process guard before parsing bodies or calling the identity
 // provider. Campus NATs share this ceiling, never an authenticated quota.
 function networkLimit() {
   return rateLimit({
-  windowMs: 60_000,
-  limit: 1800,
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  keyGenerator: req => ipKeyGenerator(req.ip ?? req.socket.remoteAddress ?? "unknown"),
-  message: { error: "Too many requests from this network. Retry in a minute." },
+    windowMs: 60_000,
+    limit: 1800,
+    standardHeaders: "draft-7",
+    legacyHeaders: false,
+    keyGenerator: req => ipKeyGenerator(req.ip ?? req.socket.remoteAddress ?? "unknown"),
+    message: { error: "Too many requests from this network. Retry in a minute." },
   });
 }
 
@@ -76,6 +76,7 @@ export async function charge(bucket: string, [limit, seconds]: Policy) {
     WHERE q.expires_at <= statement_timestamp() OR q.hits < ${limit}
     RETURNING hits`);
   if (!rows.length) {
+    if (bucket.startsWith("deals.confirmWithPin:account:")) logFailure("pin.quota", 429);
     throw new PublicError({
       code: "TOO_MANY_REQUESTS",
       message: `Limit reached. Try again in ${seconds / minute} min.`,

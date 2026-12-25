@@ -5,6 +5,14 @@ import type { ErrorRequestHandler } from "express";
 // Only intentionally authored client messages may cross the transport boundary.
 export class PublicError extends TRPCError {}
 
+export function authenticationStatus(error: unknown) {
+  if (error instanceof PublicError) {
+    if (error.code === "UNAUTHORIZED") return 401;
+    if (error.code === "FORBIDDEN") return 403;
+  }
+  return 503;
+}
+
 // Only these fixed, non-diagnostic messages may reach clients on auth outages.
 const authFailures = {
   verify: "Sign-in service unavailable. Please try again later.",

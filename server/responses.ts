@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { conditionEnum, dealStatusEnum, roleEnum, statusEnum, reviewRoleEnum, type Deal } from "../drizzle/schema";
-import { canCompleteDeal } from "../shared/dealLifecycle";
+import { canCompleteDeal, canRaiseDispute } from "../shared/dealLifecycle";
 
 export const session = z.object({
   id: z.number(), name: z.string(), email: z.string(), role: z.enum(roleEnum.enumValues),
@@ -54,7 +54,7 @@ export function sellerDashboard(deal: Deal) {
       if (note && /^BBX-[0-9]+(?:-[a-z0-9]+)?$/i.test(note)) paymentNote = note;
     } catch { /* Unknown legacy format, omit the note. */ }
   }
-  return { ...dashboard(deal), paymentNote };
+  return { ...dashboard(deal), paymentNote, canRaiseDispute: canRaiseDispute(deal.status, deal.disputeCount) };
 }
 
 export function dashboard(deal: Deal) {

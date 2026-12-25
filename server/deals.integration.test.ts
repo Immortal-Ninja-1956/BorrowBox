@@ -448,6 +448,15 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
       };
       expect(await get("/robots.txt")).toContain("Sitemap: https://market.invalid/sitemap.xml");
       expect(await get("/sitemap.xml")).toContain("https://market.invalid/item/" + f.itemId);
+      await f.third.admin.banUser({ userId: f.seller.id, isBanned: 1 });
+      expect(await get("/sitemap.xml")).not.toContain("/item/" + f.itemId + "<");
+      expect((await f.buy.items.getAll({ sellerId: f.seller.id })).items).toEqual([]);
+      expect(await f.buy.items.getBySeller({ sellerId: f.seller.id })).toEqual([]);
+      expect(await f.buy.items.getById({ id: f.itemId })).toBeNull();
+      expect((await f.buy.user.getPublicProfileById({ userId: f.seller.id }))?.activeListings).toEqual([]);
+      expect((await f.buy.deals.getById({ id: f.dealId })).id).toBe(f.dealId);
+      await f.third.admin.banUser({ userId: f.seller.id, isBanned: 0 });
+      expect((await f.buy.items.getById({ id: f.itemId }))?.id).toBe(f.itemId);
       await sql`INSERT INTO items ("sellerId",title,amount)
         SELECT ${f.seller.id},'discovery '||n,25 FROM generate_series(1,1001) n`;
       expect(await get("/sitemap.xml")).toContain("https://market.invalid/sitemaps/2.xml");
@@ -755,6 +764,10 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
       await admin.admin.updateRejectionStatus({rejectionId:row.id,status:"DISMISSED"});
       expect(await get(other)).toBe(404);
       const {itemId} = await buy.items.create({title:"Book", amount:"5", mediaId});
+      expect(await get(null)).toBe(200);
+      await admin.admin.banUser({ userId: buyer.id, isBanned: 1 });
+      expect(await get(null)).toBe(404);
+      await admin.admin.banUser({ userId: buyer.id, isBanned: 0 });
       expect(await get(null)).toBe(200);
       expect((await buy.items.getById({id:itemId}))?.imageUrl).toBe(imageUrl);
       await buy.items.update({id:itemId, imageUrl:""});
@@ -1192,9 +1205,42 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     await f.buy.deals.confirmDelivery(f.key);
     const { pin } = await f.buy.deals.getMyDealPin(f.key);
     const failures = async () => (await sql`SELECT * FROM user_pin_failures WHERE "userId"=${f.seller.id}`)[0];
-    const guess = (value = "000000") => f.sell.deals.confirmWithPin({ ...f.key, pin: value });
+    const guess = (value = pin === "000000" ? "111111" : "000000") =>
+      f.sell.deals.confirmWithPin({ ...f.key, pin: value });
     return { ...f, pin, failures, guess };
   }
+
+  it("retains the third dispute cap across independent reopen and another PIN lock", async () => {
+    const f = await fixture();
+    await sql`UPDATE deals SET "disputeCount"=2 WHERE id=${f.dealId}`;
+    await f.buy.deals.raiseDispute(f.key);
+    await reopen(f.third, f.dealId, "DISPUTED");
+    await f.deliver();
+    await f.buy.deals.confirmDelivery(f.key);
+    const { pin } = await f.buy.deals.getMyDealPin(f.key);
+    const wrong = pin === "000000" ? "111111" : "000000";
+    const guess = () => f.sell.deals.confirmWithPin({ ...f.key, pin: wrong });
+    await expect(guess()).rejects.toThrow(/2 attempt/);
+    await expect(guess()).rejects.toThrow(/1 attempt/);
+    await expect(guess()).rejects.toThrow(/manual review/);
+    await expect(guess()).rejects.toThrow(/manual review/);
+    await expect(f.sell.deals.raiseDispute(f.key)).rejects.toThrow(/Dispute limit/);
+    expect((await f.sell.deals.getBySeller())[0].canRaiseDispute).toBe(false);
+    expect(await f.deal()).toMatchObject({ status: "CONFIRMED", pinAttempts: 3, disputeCount: 3 });
+  });
+
+  it("rejects the sixth PIN call before verification without recording another failure", async () => {
+    const f = await confirmed();
+    for (let i = 0; i < 5; i++) await expect(f.guess()).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(f.guess(f.pin)).rejects.toMatchObject({ code: "TOO_MANY_REQUESTS" });
+      expect(log).toHaveBeenCalledWith(expect.objectContaining({ operation: "pin.quota", status: 429 }));
+      expect((await f.failures()).failureCount).toBe(3);
+    } finally {
+      log.mockRestore();
+    }
+  });
 
   it("rolls back generation and persistence failures, then admits one competing dispute", async () => {
     const f = await confirmed();
@@ -1291,6 +1337,40 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     expect((await f.failures()).failureCount).toBe(1);
     await f.guess(f.pin);
     expect(await f.failures()).toBeUndefined();
+  });
+
+  it.each(["PAID", "CANCELLED"])("delivers incremental %s chat to the other participant", async status => {
+    const f = await fixture();
+    await f.sell.messages.send({ ...f.key, text: "before" });
+    const [first] = await f.buy.messages.getByDealId(f.key);
+    if (status === "PAID") {
+      await f.deliver();
+      await f.buy.deals.confirmDelivery(f.key);
+      await f.buy.deals.markPaid(f.key);
+    } else {
+      await f.buy.deals.cancel(f.key);
+    }
+    await f.buy.messages.send({ ...f.key, text: "after" });
+    expect(await f.sell.messages.getByDealId({ ...f.key, after: first.id })).toMatchObject([{ text: "after" }]);
+    await expect(f.third.messages.getByDealId(f.key)).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
+  it("rechecks the buyer on receipt, cancellation, reveal and completion after a ban", async () => {
+    const f = await fixture();
+    await f.deliver();
+    const restrict = (isBanned: 0 | 1) => f.third.admin.banUser({ userId: f.buyer.id, isBanned });
+    await restrict(1);
+    await expect(f.buy.deals.confirmDelivery(f.key)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(f.buy.deals.cancel(f.key)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(f.buy.messages.send({ ...f.key, text: "stale" })).rejects.toThrow();
+    expect(await f.sell.messages.getByDealId(f.key)).toEqual([]);
+    await restrict(0);
+    await f.buy.deals.confirmDelivery(f.key);
+    await restrict(1);
+    await expect(f.buy.deals.getMyDealPin(f.key)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(f.buy.deals.markPaid(f.key)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(await f.deal()).toMatchObject({ status: "CONFIRMED", pinViewedAt: null });
+    expect((await f.item()).status).toBe("DELIVERED");
   });
 
   it("rechecks the actor and serializes a dispute against completion", async () => {

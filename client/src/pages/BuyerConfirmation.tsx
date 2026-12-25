@@ -3,7 +3,7 @@ import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { useLocation, useParams } from "wouter";
 import { trpc } from "@/lib/trpc";
-import { canCompleteDeal, isDealFrozen } from "@shared/dealLifecycle";
+import { canCompleteDeal, canRaiseDispute, isDealFrozen, pinRecovery } from "@shared/dealLifecycle";
 import {
   ArrowLeft,
   Loader2,
@@ -217,6 +217,7 @@ export default function BuyerConfirmation() {
   const isPaid = deal.status === "PAID";
   const isDisputed = deal.status === "DISPUTED";
   const needsAttention = deal.status === "NEEDS_ATTENTION";
+  const eligible = canRaiseDispute(deal.status, deal.disputeCount);
 
   return (
     <div className="min-h-screen bg-background">
@@ -236,7 +237,7 @@ export default function BuyerConfirmation() {
               Delivery confirmation
             </h1>
           </div>
-          {!isPaid && !isDisputed && deal.status !== "CANCELLED" && (
+          {eligible && (
             <AlertDialog>
               <AlertDialogTrigger asChild>
                 <Button
@@ -306,7 +307,7 @@ export default function BuyerConfirmation() {
                 Needs Attention
               </h3>
               <p className="text-orange-800 text-sm">
-                Payment and PIN access are paused. Contact the seller or raise a dispute.
+                Payment and PIN access are paused pending independent review.
               </p>
             </div>
           </div>
@@ -579,12 +580,17 @@ export default function BuyerConfirmation() {
                   <h4 className="font-bold text-foreground mb-3">
                     Complete the deal
                   </h4>
-                  <p className="text-sm text-muted-foreground mb-6 max-w-md mx-auto">
-                    Share this PIN with the seller{" "}
-                    <strong>only after you have the item and have paid.</strong>
-                  </p>
-
-                  <PinReveal key={`${deal.id}-${deal.disputeCount}`} dealId={deal.id} />
+                  {deal.pinLockedAt ? (
+                    <p role="status">Seller PIN entry is locked. {pinRecovery(eligible)}</p>
+                  ) : (
+                    <>
+                      <p className="text-sm text-muted-foreground mb-6 max-w-md mx-auto">
+                        Share this PIN with the seller{" "}
+                        <strong>only after you have the item and have paid.</strong>
+                      </p>
+                      <PinReveal key={`${deal.id}-${deal.disputeCount}`} dealId={deal.id} />
+                    </>
+                  )}
                 </div>
               </div>
             </div>

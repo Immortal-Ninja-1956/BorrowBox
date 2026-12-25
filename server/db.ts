@@ -18,7 +18,7 @@ import type {
 import { databaseSocket } from "./databaseSocket";
 
 import { parseCurrencyAmount } from "../shared/currency";
-import { canCompleteDeal, canParticipantCancel, isDealFrozen, isValidDealTransition } from "../shared/dealLifecycle";
+import { canCompleteDeal, canParticipantCancel, canRaiseDispute, disputeLimit, isDealFrozen, isValidDealTransition, pinRecovery } from "../shared/dealLifecycle";
 import { decryptPin, generatePin, verifyPin } from "./pin";
 import { databaseConfig } from "./databaseConfig";
 
@@ -155,7 +155,10 @@ export async function updateUserProfile(
   if (data.upiId !== undefined) updateData.upiId = data.upiId;
   if (data.upiName !== undefined) updateData.upiName = data.upiName;
   if (data.whatsapp !== undefined) updateData.whatsapp = data.whatsapp;
-  return await db.update(users).set(updateData).where(and(eq(users.id, userId), isNull(users.deletedAt)));
+  const changed = await db.update(users).set(updateData)
+    .where(and(eq(users.id, userId), isNull(users.deletedAt), eq(users.isBanned, 0)))
+    .returning({ id: users.id });
+  if (!changed.length) throw new PublicError({ code: "FORBIDDEN" });
 }
 
 // ─── Items ────────────────────────────────────────────────────────────────────
@@ -188,17 +191,21 @@ export async function createItem(data: {
   });
 }
 
+// Keep historical deal joins independent of public inventory visibility.
+export function visibleListing() {
+  return and(isNull(items.deletedAt), sql`EXISTS (
+    SELECT 1 FROM users u WHERE u.id = ${items.sellerId}
+      AND u."isBanned" = 0 AND u."deletedAt" IS NULL
+  )`);
+}
+
 export async function getItemById(itemId: number, includeDeleted = false) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-  const conditions = [eq(items.id, itemId)];
-  if (!includeDeleted) {
-    conditions.push(isNull(items.deletedAt));
-  }
   const result = await db
     .select()
     .from(items)
-    .where(and(...conditions))
+    .where(and(eq(items.id, itemId), includeDeleted ? undefined : visibleListing()))
     .limit(1);
   return result.length > 0 ? result[0] : null;
 }
@@ -209,7 +216,7 @@ export async function getItemsBySellerId(sellerId: number) {
   return await db
     .select()
     .from(items)
-    .where(and(eq(items.sellerId, sellerId), isNull(items.deletedAt))).orderBy(desc(items.createdAt), desc(items.id)).limit(50);
+    .where(and(eq(items.sellerId, sellerId), visibleListing())).orderBy(desc(items.createdAt), desc(items.id)).limit(50);
 }
 
 export async function getPagedItems(options: {
@@ -226,7 +233,7 @@ export async function getPagedItems(options: {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
 
-  const conditions: any[] = [eq(items.status, "OPEN"), isNull(items.deletedAt)];
+  const conditions: any[] = [eq(items.status, "OPEN"), visibleListing()];
 
   if (options.category && options.category !== "all") {
     conditions.push(eq(items.category, options.category));
@@ -335,7 +342,10 @@ async function retireItem(tx: Transaction, itemId: number, owner?: number) {
 
 export async function deleteItem(itemId: number, owner: number) {
   const db = await getDb();
-  return db.transaction(tx => retireItem(tx, itemId, owner));
+  return db.transaction(async tx => {
+    await lockActiveUsers(tx, owner);
+    await retireItem(tx, itemId, owner);
+  });
 }
 
 // ─── Deals ────────────────────────────────────────────────────────────────────
@@ -421,7 +431,7 @@ export async function revealDealPin(dealId: number, buyerId: number) {
       await tx.update(deals).set({ pinViewedAt: new Date() }).where(eq(deals.id, deal.id));
     }
     return { pin, viewedBefore: !!deal.pinViewedAt };
-  });
+  }, buyerId);
 }
 
 export async function setDealUtr(dealId: number, utr: string, buyerId: number) {
@@ -474,7 +484,7 @@ async function lockListing(tx: Transaction, itemId: number) {
 async function withLockedDeal<T>(
   dealId: number,
   action: (tx: Transaction, deal: Deal, item: Item) => Promise<T>,
-  actorId?: number,
+  actorId: number,
 ) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
@@ -531,7 +541,7 @@ export async function setDealDisputed(dealId: number, actorId: number, expected:
   await withLockedDeal(dealId, async (tx, deal) => {
     if (actorId !== deal.buyerId && actorId !== deal.sellerId) throw new PublicError({ code: "FORBIDDEN" });
     if (deal.status !== expected) conflict("Deal changed. Refresh before raising a dispute.");
-    if (deal.disputeCount >= 3) {
+    if (deal.disputeCount >= disputeLimit) {
       conflict("Dispute limit reached for this deal (maximum 3 disputes allowed). Please contact support for manual resolution.");
     }
     const replacement = await generatePin();
@@ -570,8 +580,9 @@ export async function confirmDealPin(dealId: number, actorId: number, pin: strin
     if (!canCompleteDeal(deal) || item.status !== "DELIVERED" || item.deletedAt) {
       conflict("PIN entry requires a confirmed delivery on an active deal.");
     }
+    const recovery = pinRecovery(canRaiseDispute(deal.status, deal.disputeCount));
     if (deal.pinLockedAt || deal.pinAttempts >= DEAL_PIN_FAILURE_LIMIT) {
-      throw new PublicError({ code: "BAD_REQUEST", message: "PIN entry is locked. Please raise a dispute to unlock." });
+      throw new PublicError({ code: "BAD_REQUEST", message: "PIN entry is locked. " + recovery });
     }
     if (!deal.pinHash) conflict("PIN unavailable for this deal.");
 
@@ -604,13 +615,13 @@ export async function confirmDealPin(dealId: number, actorId: number, pin: strin
         description: "Global PIN failure limit reached. PIN verification locked until the window resets.",
       });
     }
-    return { pinAttempts, failureCount };
+    return { pinAttempts, failureCount, recovery };
   }, actorId);
 
   if (failure) {
     const locked = failure.pinAttempts === DEAL_PIN_FAILURE_LIMIT;
     const global = failure.failureCount === GLOBAL_PIN_FAILURE_LIMIT;
-    const message = locked ? "PIN is now locked after 3 failed attempts. Raise a dispute to reset."
+    const message = locked ? "PIN is now locked after 3 failed attempts. " + failure.recovery
       : global ? "Incorrect PIN." : `Incorrect PIN. ${DEAL_PIN_FAILURE_LIMIT - failure.pinAttempts} attempt(s) remaining.`;
     throw new PublicError({
       code: "BAD_REQUEST",
@@ -625,7 +636,7 @@ export async function completeDealAtomically(dealId: number, actorId: number, ex
     if (deal.status !== expected || !canCompleteDeal(deal)) conflict("Deal is not ready for payment.");
     if (item.status !== "DELIVERED" || item.deletedAt) conflict("Listing is not awaiting payment.");
     await finishSale(tx, deal, item, actorId);
-  });
+  }, actorId);
 }
 
 async function finishSale(tx: Transaction, deal: Deal, item: Item, actorId: number) {
@@ -725,7 +736,7 @@ export async function confirmDeliveryAtomically(
     await transition(tx, deal, "CONFIRMED", actorId, "Delivery confirmed by buyer");
     await tx.update(deals).set({ buyerConfirmed: 1, upiQrCode: qrCode ?? null })
       .where(eq(deals.id, dealId));
-  });
+  }, actorId);
 }
 
 export async function advanceDealStatusAtomically(
@@ -767,7 +778,7 @@ export async function cancelDealAtomically(
       throw new Error("CANNOT_CANCEL_TERMINAL");
     }
     await cancelAndReconcile(tx, deal, item, actorId, "Deal cancelled by user");
-  });
+  }, actorId);
 }
 
 export function manageDealAsAdmin(dealId: number, adminId: number, review?: {
@@ -802,9 +813,13 @@ export function manageDealAsAdmin(dealId: number, adminId: number, review?: {
 
 // Serialize writers before reading an aggregate under READ COMMITTED.
 // NO KEY UPDATE is compatible with foreign-key checks by other reviewers.
-async function lockRecipients(tx: Transaction, id?: number) {
-  await tx.select({ id: users.id }).from(users)
-    .where(id === undefined ? undefined : eq(users.id, id)).orderBy(users.id).for("no key update");
+async function lockRecipients(tx: Transaction, review?: InsertReview) {
+  const locked = await tx.select({ id: users.id, banned: users.isBanned, deleted: users.deletedAt }).from(users)
+    .where(review ? inArray(users.id, [review.reviewerId, review.revieweeId]) : undefined)
+    .orderBy(users.id).for("no key update");
+  if (review && !locked.some(row => row.id === review.reviewerId && !row.banned && !row.deleted)) {
+    throw new PublicError({ code: "FORBIDDEN" });
+  }
 }
 
 async function refreshScores(tx: Transaction, id?: number) {
@@ -825,7 +840,7 @@ export async function createReview(review: InsertReview) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
   return await db.transaction(async (tx) => {
-    await lockRecipients(tx, review.revieweeId);
+    await lockRecipients(tx, review);
     const [result] = await tx.insert(reviews).values(review).onConflictDoNothing().returning({ insertId: reviews.id });
     if (!result) conflict("Already reviewed this deal.");
     await refreshScores(tx, review.revieweeId);
@@ -881,6 +896,7 @@ export async function getMessagesByDealId(dealId: number, cursor: {after?: numbe
 export async function createMessage(data: InsertMessage) {
   const db = await getDb();
   return db.transaction(async tx => {
+    await lockActiveUsers(tx, data.senderId);
     // Allocate the cursor after earlier sends on this conversation have committed.
     await tx.select({id:deals.id}).from(deals).where(eq(deals.id, data.dealId)).for("update");
     const [row] = await tx.insert(messages).values({ ...data, createdAt: sql`clock_timestamp()` })
@@ -940,9 +956,13 @@ export async function getItemReportByUserAndItem(itemId: number, reporterId: num
 export async function createItemReport(data: InsertItemReport) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-  const result = await db.insert(item_reports).values({ ...data, securityAlert: false }).onConflictDoNothing().returning({ insertId: item_reports.id });
-  if (!result.length) conflict("Already reported this item.");
-  return result[0].insertId;
+  return db.transaction(async tx => {
+    await lockActiveUsers(tx, data.reporterId);
+    const result = await tx.insert(item_reports).values({ ...data, securityAlert: false })
+      .onConflictDoNothing().returning({ insertId: item_reports.id });
+    if (!result.length) conflict("Already reported this item.");
+    return result[0].insertId;
+  });
 }
 
 export function updateItemReportStatus(reportId: number, status: "OPEN" | "RESOLVED" | "DISMISSED", adminId: number) {

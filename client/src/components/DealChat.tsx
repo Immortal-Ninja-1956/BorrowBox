@@ -53,7 +53,7 @@ export function DealChat({
   // Keep one live window. A reader browsing older history can jump back
   // without retaining every earlier page or letting polls move their place.
   useEffect(() => {
-    if (before || isTerminal || !messages || isError) return;
+    if (before || !messages || isError) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
     const after = messages.at(-1)?.id;
@@ -90,7 +90,7 @@ export function DealChat({
     function schedule() {
       timer = setTimeout(
         poll,
-        updates.current < 5 ? 5000 : updates.current < 12 ? 10000 : 30000
+        isTerminal ? 30000 : updates.current < 5 ? 5000 : updates.current < 12 ? 10000 : 30000
       );
     }
     if (retry && pollFailed) void poll();
