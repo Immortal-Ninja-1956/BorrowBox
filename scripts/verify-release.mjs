@@ -9,6 +9,9 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 
 const report = JSON.parse(readFileSync("results.json", "utf8"));
+if (!report.success || report.numPendingTests || report.numTodoTests) {
+  throw new Error("Release requires a passing regression run without skipped tests");
+}
 for (const name of ["accounts.integration", "deals.integration", "databaseConfig"]) {
   const suite = report.testResults.find(result => result.name.endsWith(name + ".test.ts"));
   if (!suite?.assertionResults.length || suite.assertionResults.some(test => test.status !== "passed")) {
