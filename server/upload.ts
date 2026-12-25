@@ -1,5 +1,5 @@
 import sharp from "sharp";
-import { PublicError, logFailure } from "./_core/errors";
+import { authenticationStatus, PublicError, logFailure } from "./_core/errors";
 import { Router } from "express";
 import multer from "multer";
 import path from "path";
@@ -124,8 +124,12 @@ uploadRouter.post(
         return;
       }
       res.locals.owner = user.id;
-    } catch {
-      res.status(401).json({ error: "Authentication failed.", requestId: logFailure("upload.auth", 401) });
+    } catch (error) {
+      const status = authenticationStatus(error);
+      res.status(status).json({
+        error: status === 503 ? "Sign-in temporarily unavailable." : "Upload access denied.",
+        requestId: logFailure("upload.auth", status),
+      });
       return;
     }
     try {

@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { trpc } from "@/lib/trpc";
 import { sessions } from "@/lib/sessionStore";
+import { uploadError } from "@/lib/uploadError";
 import {
   ArrowLeft,
   X,
@@ -150,17 +151,19 @@ export default function ItemForm({
           method: "POST",
           body,
         });
+        if (scope !== sessions.snapshot()) return;
+        if (!result.ok) {
+          setErrors({ upload: uploadError(result.status) });
+          return;
+        }
         const uploaded = await result.json();
-        if (scope !== sessions.snapshot() || !result.ok || !uploaded.imageUrl || !uploaded.mediaId) throw new Error("Upload failed");
+        if (scope !== sessions.snapshot() || !uploaded.imageUrl || !uploaded.mediaId) throw new Error("Upload failed");
         imageUrl = uploaded.imageUrl;
         mediaId = uploaded.mediaId;
         update({ imageUrl, mediaId });
         setFile(undefined);
       } catch {
-        setErrors({
-          upload:
-            "Couldn’t upload the photo. Choose a still image up to 5 MiB and 20 megapixels.",
-        });
+        setErrors({ upload: uploadError(0) });
         return;
       } finally {
         setUploading(false);

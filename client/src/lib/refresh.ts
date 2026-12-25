@@ -1,6 +1,7 @@
 import type { QueryClient, MutationKey } from "@tanstack/react-query";
 
 const listing = ["items", "dashboard", "user.getPublicProfileById"];
+const rejections = ["admin.queues.rejections", "admin.getRejections"];
 const deal = [
   ...listing,
   "deals",
@@ -10,12 +11,13 @@ const deal = [
 ];
 const effects: Record<string, string[]> = {
   "user.updateProfile": ["user.getProfile"],
-  "items.create": [...listing, "admin.getStats"],
-  "items.update": [...listing, "deals"],
+  "deals.confirmWithPin": [...deal, "admin.queues.reports", "admin.getReports"],
+  "items.create": [...listing, ...rejections, "admin.getStats"],
+  "items.update": [...listing, ...rejections, "deals"],
   "items.delete": [...listing, "deals", "admin.getStats"],
   "items.report": ["admin.queues.reports", "admin.getReports"],
   "reviews.create": [...listing, "reviews", "user.getProfileById"],
-  "admin.banUser": [...listing, "admin"],
+  "admin.banUser": [...deal, "admin"],
   "admin.updateReportStatus": [
     "admin.queues.reports",
     "admin.getReports",
@@ -44,7 +46,7 @@ const effects: Record<string, string[]> = {
 export async function refreshViews(client: QueryClient, key?: MutationKey) {
   if (!Array.isArray(key?.[0])) return;
   const path = key[0].join(".");
-  const targets = path.startsWith("deals.") ? deal : effects[path];
+  const targets = effects[path] ?? (path.startsWith("deals.") ? deal : undefined);
   if (!targets) return;
   const filters = {
     predicate: ({ queryKey }: { queryKey: readonly unknown[] }) => {

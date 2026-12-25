@@ -18,14 +18,11 @@ function createScope(generation: number, session: Identity | null) {
   const controller = new AbortController();
   const queryClient: QueryClient = new QueryClient({
     mutationCache: new MutationCache({
+      // A rejected submission can persist a review. A lost response may follow a commit.
       onSuccess: (_data, _input, _ctx, mutation) =>
         refreshViews(queryClient, mutation.options.mutationKey),
-      onError: (_error, _input, _ctx, mutation) => {
-        // Conflicts and lost responses can follow a committed change.
-        const key = mutation.options.mutationKey;
-        if (Array.isArray(key?.[0]) && ["deals", "admin", "items"].includes(key[0][0]))
-          return refreshViews(queryClient, key);
-      },
+      onError: (_error, _input, _ctx, mutation) =>
+        refreshViews(queryClient, mutation.options.mutationKey),
     }),
     defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false, staleTime: 30_000 } },
   });

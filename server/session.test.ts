@@ -7,6 +7,26 @@ const b = { user: { id: "second", email: "second@example.invalid" }, access_toke
 const key = [["user", "getProfile"]];
 afterEach(() => vi.unstubAllGlobals());
 
+it.each([
+  ["items.create", "admin.queues.rejections"],
+  ["items.update", "admin.getRejections"],
+  ["reviews.create", "reviews.getByUser"],
+  ["user.updateProfile", "user.getProfile"],
+  ["deals.confirmWithPin", "admin.queues.reports"],
+])("reconciles %s after a rejected response", async (path, view) => {
+  const store = createSessionStore();
+  store.change(a);
+  const client = store.snapshot()!.queryClient;
+  const query = [view.split("."), { input: { page: 2 } }];
+  client.setQueryData(query, "old");
+  const mutation = client.getMutationCache().build(client, {
+    mutationKey: [path.split(".")],
+    mutationFn: async () => { throw new Error("response lost"); },
+  });
+  await expect(mutation.execute(undefined)).rejects.toThrow("response lost");
+  expect(client.getQueryState(query)?.isInvalidated).toBe(true);
+});
+
 describe("browser account boundary", () => {
   it("discards fresh queries and mutations on direct switch, logout and re-entry", () => {
     const store = createSessionStore();

@@ -1,5 +1,6 @@
 import { chargeUpload } from "./_core/limiter";
-import { PublicError } from "./_core/errors";
+import { AuthUnavailable, PublicError } from "./_core/errors";
+import { uploadError } from "@/lib/uploadError";
 import { checkImageSafety } from "./vision";
 import express from "express";
 import type { Server } from "node:http";
@@ -50,6 +51,21 @@ function post(bytes: Buffer, name = "image.png", type = "image/png", extra = fal
 }
 
 describe("multipart endpoint", () => {
+  it.each([
+    [new PublicError({ code: "UNAUTHORIZED" }), 401, "Sign in"],
+    [new PublicError({ code: "FORBIDDEN" }), 403, "account"],
+    [new AuthUnavailable("verify"), 503, "temporarily"],
+    [new Error("private account database details"), 503, "temporarily"],
+  ] as const)("classifies authentication failures before charging uploads (%s)", async (failure, status, hint) => {
+    vi.mocked(authenticateRequest).mockRejectedValueOnce(failure);
+    const response = await post(png);
+    expect(response.status).toBe(status);
+    expect(await response.text()).not.toContain("private account");
+    expect(uploadError(response.status)).toContain(hint);
+    expect(chargeUpload).not.toHaveBeenCalled();
+    expect(checkImageSafety).not.toHaveBeenCalled();
+  });
+
   it("authenticates before decoding", async () => {
     vi.mocked(authenticateRequest).mockResolvedValueOnce(null);
     expect((await post(png)).status).toBe(401);
