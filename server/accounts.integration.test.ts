@@ -12,7 +12,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { createContext } from "./_core/context";
 import { hashToken } from "./_core/auth";
 import { appRouter } from "./routers";
-import { closeDbConnection, createDeal, createItem, revokeToken, updateUserProfile, updateUserBanStatus } from "./db";
+import { closeDbConnection, createDeal, createItem, revokeToken, updateUserProfile, updateUserBanStatus as ban } from "./db";
 import { reservation } from "./accounts";
 
 const { getUser } = vi.hoisted(() => ({ getUser: vi.fn() }));
@@ -57,6 +57,11 @@ describe.skipIf(!url)("PostgreSQL authentication and account lifecycle", () => {
         user_metadata: { full_name: "Student", role: "admin" } } } };
     });
   });
+
+  async function updateUserBanStatus(userId: number, flag: 0 | 1) {
+    const [admin] = await sql`INSERT INTO users(name,email,role,"providerId") VALUES ('Moderator',${randomUUID()},'admin',${randomUUID()}) RETURNING id`;
+    await ban(userId, flag, admin.id);
+  }
 
   function session(email = randomUUID() + "@vitstudent.ac.in", sub: string = randomUUID(), session_id = randomUUID()) {
     students.set(sub, email);
@@ -400,7 +405,9 @@ describe.skipIf(!url)("PostgreSQL authentication and account lifecycle", () => {
     const another = session();
     await another.login();
     await expect(session(another.email, owner.sub).login()).rejects.toThrow(/review/);
-    await updateUserBanStatus(legacy.id, 1);
+    await expect(updateUserBanStatus(legacy.id, 1)).rejects.toThrow(/protected/);
+    // Rehearse an existing legacy ban independently of the protected admin API.
+    await sql`UPDATE users SET "isBanned"=1 WHERE id=${legacy.id}`;
     await expect(session(owner.email, owner.sub).login()).rejects.toThrow(/banned/);
     expect((await sql`SELECT email FROM users WHERE id=${legacy.id}`)[0].email).toBe(next.email);
   });

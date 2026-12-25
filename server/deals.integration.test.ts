@@ -108,6 +108,95 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     expect(await sql`SELECT * FROM pg_locks WHERE locktype='advisory' AND objid=99887766`).toHaveLength(0);
   });
 
+  it.each([[null,null],["student@upi",null],[null,"Name"],["student@upi"," "],["student@upi","Name"]])(
+    "provides payment instructions only for a complete seller profile (%s, %s)", async (id,name) => {
+      const f = await fixture();
+      await sql`UPDATE users SET "upiId"=${id}, "upiName"=${name} WHERE id=${f.seller.id}`;
+      await f.deliver();
+      await f.buy.deals.confirmDelivery(f.key);
+      const {qrCode} = await f.buy.deals.getUpiQrCode(f.key);
+      const [row] = await f.sell.deals.getBySeller();
+      if (id && name?.trim()) {
+        expect(row.paymentNote).toMatch(/^BBX-\d+-[a-z0-9]{6}$/i);
+        expect(new URL(qrCode!).searchParams.get("tn")).toBe(row.paymentNote);
+        await sql`UPDATE deals SET "upiQrCode"='upi://pay?tn=BBX-42' WHERE id=${f.dealId}`;
+        expect((await f.sell.deals.getBySeller())[0].paymentNote).toBe("BBX-42");
+      } else {
+        expect(qrCode).toBeNull();
+        expect(row.paymentNote).toBeNull();
+      }
+      await f.buy.deals.markPaid(f.key);
+      expect((await f.deal()).status).toBe("PAID");
+    });
+
+  it("commits at most one UTR and denies replacement or cross-deal reuse", async () => {
+    const f = await fixture();
+    await f.buy.deals.raiseDispute(f.key);
+    const submit = (utr: string) => f.buy.deals.submitUtr({...f.key,utr});
+    const results = await Promise.allSettled([submit("991234567890"),submit("991234567891")]);
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    const {utr,utrSubmittedAt} = await f.deal();
+    expect(utrSubmittedAt).toBeTruthy();
+    await expect(submit("991234567892")).rejects.toThrow();
+    expect(await f.deal()).toMatchObject({utr,utrSubmittedAt});
+    const g = await fixture();
+    await g.buy.deals.raiseDispute(g.key);
+    await expect(g.buy.deals.submitUtr({...g.key,utr})).rejects.toThrow();
+    await expect(g.sell.deals.submitUtr({...g.key,utr:"991234567893"})).rejects.toThrow();
+  });
+
+  it("revalidates administrators and targets and rolls all writes back on audit failure", async () => {
+    const f = await fixture();
+    const admin = f.third.admin;
+    const ban = (userId: number) => admin.banUser({userId,isBanned:1});
+    const [peer] = await sql`INSERT INTO users(name,email,role) VALUES ('Peer',${randomUUID()},'admin') RETURNING id`;
+    for (const id of [peer.id, f.other.id, 2147483647]) await expect(ban(id)).rejects.toThrow();
+    await expect(f.buy.admin.banUser({userId:f.seller.id,isBanned:1})).rejects.toThrow();
+    await expect(admin.updateReportStatus({reportId:2147483647,status:"RESOLVED"})).rejects.toThrow();
+    await f.buy.items.report({itemId:f.itemId,reason:"Flag"});
+    const [report] = await sql`SELECT id FROM item_reports WHERE "itemId"=${f.itemId}`;
+    const {itemId} = await f.sell.items.create({title:"Other book",amount:"12"});
+    await sql`ALTER TABLE admin_actions ADD CONSTRAINT fail_log CHECK(false) NOT VALID`;
+    try {
+      await expect(ban(f.buyer.id)).rejects.toThrow();
+      await expect(admin.deleteItem({itemId})).rejects.toThrow();
+      await expect(admin.deleteDeal(f.key)).rejects.toThrow();
+      await expect(admin.updateReportStatus({reportId:report.id,status:"RESOLVED"})).rejects.toThrow();
+      await expect(admin.recomputeTrustScores()).rejects.toThrow();
+    } finally { await sql`ALTER TABLE admin_actions DROP CONSTRAINT fail_log`; }
+    expect((await f.deal()).status).toBe("OPEN");
+    expect((await sql`SELECT * FROM item_reports WHERE id=${report.id}`)[0].status).toBe("OPEN");
+    expect((await sql`SELECT * FROM items WHERE id=${itemId}`)[0].deletedAt).toBeNull();
+    expect(await sql`SELECT * FROM admin_actions WHERE "adminId"=${f.other.id}`).toHaveLength(0);
+    await ban(f.buyer.id);
+    await admin.deleteItem({itemId});
+    await admin.updateReportStatus({reportId:report.id,status:"RESOLVED"});
+    expect(await sql`SELECT * FROM admin_actions WHERE "adminId"=${f.other.id}`).toHaveLength(3);
+    await sql`UPDATE users SET role='user' WHERE id=${f.other.id}`;
+    await expect(ban(f.seller.id)).rejects.toMatchObject({code:"FORBIDDEN"});
+  });
+
+  it("requires current reviewed evidence for recovery and keeps it through cancellation", async () => {
+    const f = await fixture();
+    await f.buy.deals.raiseDispute(f.key);
+    const review = async () => (await f.third.admin.frozenDeals()).find(d => d.id === f.dealId)!;
+    const old = await review();
+    await expect(f.third.admin.deleteDeal(f.key)).rejects.toThrow();
+    await expect(f.buy.admin.frozenDeals()).rejects.toThrow();
+    const [{recoveryVersion}] = await f.sell.deals.getBySeller();
+    await f.buy.deals.submitUtr({...f.key,utr:"995512345678"});
+    await expect(f.sell.deals.updateStatus({...f.key,status:"OPEN",recoveryVersion})).rejects.toThrow();
+    const resolve = (version: string) => f.third.admin.resolveByCancellation({...f.key, status:"DISPUTED", version, reason:"Both parties requested cancellation"});
+    await expect(resolve(old.version)).rejects.toThrow();
+    const latest = await review();
+    expect(latest.evidenceAt).toBeTruthy();
+    expect(JSON.stringify(latest)).not.toContain("995512345678");
+    await resolve(latest.version);
+    expect(await f.deal()).toMatchObject({status:"CANCELLED",utr:"995512345678"});
+    expect((await sql`SELECT details FROM admin_actions WHERE "adminId"=${f.other.id}`)[0].details).toContain("Both parties");
+    await expect(resolve(latest.version)).rejects.toThrow();
+  });
+
   async function fixture() {
     const [seller, buyer, other] = await sql`
       INSERT INTO users (name,email,"upiId","upiName",role) VALUES
@@ -202,7 +291,8 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     await buy.deals.raiseDispute(key);
     expect(await sellerContact(seller.id, buyer.id, itemId)).toBeNull();
     expect((await contact())?.whatsapp).toBeNull();
-    await deliver();
+    const [{ recoveryVersion }] = await sell.deals.getBySeller();
+    await sell.deals.updateStatus({...key, status:"DELIVERED", recoveryVersion});
     await buy.deals.confirmDelivery(key);
     expect((await contact())?.whatsapp).toBeNull();
     expect(await sellerContact(seller.id, buyer.id, itemId)).toBe("fixture");
@@ -728,7 +818,9 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     expect((await buy.deals.getById({ id: dealId })).upiQrCode).toBeNull();
     expect((await buy.deals.getByBuyer())[0].upiQrCode).toBeNull();
     await expect(buy.deals.confirmDelivery(key)).rejects.toThrow();
-    await deliver();
+    await expect(deliver()).rejects.toThrow();
+    const [{recoveryVersion}] = await sell.deals.getBySeller();
+    await sell.deals.updateStatus({...key, status:"DELIVERED", recoveryVersion});
     expect(await deal()).toMatchObject({ buyerConfirmed: 0, upiQrCode: null });
     await expect(buy.deals.getMyDealPin(key)).rejects.toThrow();
     await expect(buy.deals.markPaid(key)).rejects.toThrow();

@@ -119,7 +119,9 @@ export default function SellerDeals({
           statusFlow={statusFlow}
           statusLabels={statusLabels}
           onStatusUpdate={status => {
+            if (deal.recoveryVersion && !confirm("Has the issue been resolved? Resuming handover requires fresh buyer confirmation.")) return;
             updateStatusMutation.mutate({
+              recoveryVersion: deal.recoveryVersion,
               dealId: deal.id,
               status: status as any,
             });
@@ -173,7 +175,9 @@ export default function SellerDeals({
                 statusFlow={statusFlow}
                 statusLabels={statusLabels}
                 onStatusUpdate={status => {
+                  if (deal.recoveryVersion && !confirm("Has the issue been resolved? Resuming handover requires fresh buyer confirmation.")) return;
                   updateStatusMutation.mutate({
+                    recoveryVersion: deal.recoveryVersion,
                     dealId: deal.id,
                     status: status as any,
                   });

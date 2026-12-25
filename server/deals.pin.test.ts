@@ -60,7 +60,7 @@ describe("PIN-Based Deal Completion", () => {
       const caller = appRouter.createCaller({ req: {} as any, res: {} as any, user: { id: 1 } as any });
       await caller.deals.submitUtr({ dealId: 100, utr: "123456789012" });
 
-      expect(db.setDealUtr).toHaveBeenCalledWith(100, "123456789012");
+      expect(db.setDealUtr).toHaveBeenCalledWith(100, "123456789012", 1);
     });
 
     it("should reject duplicate UTR", async () => {

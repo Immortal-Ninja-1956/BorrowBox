@@ -40,7 +40,7 @@ const dealLabels: Record<string, string> = {
   Shipped: "Meetup arranged",
   DELIVERED: "Waiting for buyer",
   CONFIRMED: "Awaiting payment",
-  PAID: "Paid",
+  PAID: "Completed",
   CANCELLED: "Cancelled",
   DISPUTED: "Disputed",
   NEEDS_ATTENTION: "Needs attention",

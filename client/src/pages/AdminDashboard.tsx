@@ -143,7 +143,7 @@ export default function AdminDashboard() {
   };
 
   const handleDeleteListing = (itemId: number) => {
-    if (confirm("Are you sure you want to permanently delete this listing?")) {
+    if (confirm("Are you sure you want to remove this listing?")) {
       deleteItemMutation.mutate({ itemId });
     }
   };
@@ -204,13 +204,15 @@ export default function AdminDashboard() {
       <Tabs defaultValue="users" className="space-y-6">
         <TabsList
           aria-label="Administration"
-          className="grid h-auto w-full grid-cols-2 gap-1 md:w-fit md:grid-cols-4"
+          className="grid h-auto w-full grid-cols-2 gap-1 md:w-fit md:grid-cols-5"
         >
           <TabsTrigger value="users">Users</TabsTrigger>
           <TabsTrigger value="reports">Reports</TabsTrigger>
           <TabsTrigger value="rejections">Rejections</TabsTrigger>
           <TabsTrigger value="audit">Audit logs</TabsTrigger>
+          <TabsTrigger value="disputes">Disputes</TabsTrigger>
         </TabsList>
+        <TabsContent value="disputes"><Disputes /></TabsContent>
 
         <TabsContent value="users">
           <Card>
@@ -661,4 +663,32 @@ export default function AdminDashboard() {
       </Tabs>
     </div>
   );
+}
+
+function Disputes() {
+  const queue = trpc.admin.frozenDeals.useQuery();
+  const utils = trpc.useUtils();
+  const cancel = trpc.admin.resolveByCancellation.useMutation({
+    onSuccess: () => { toast.success("Cancellation recorded"); utils.admin.getAuditLogs.invalidate(); },
+    onError: error => toast.error(error.message),
+    onSettled: () => { void queue.refetch(); },
+  });
+  if (queue.isLoading) return <p>Loading disputes…</p>;
+  if (queue.error) return <p role="alert">{queue.error.message}</p>;
+  return <Card><CardHeader><CardTitle>Frozen deals</CardTitle></CardHeader>
+    <CardContent className="space-y-4">
+      {!queue.data?.length && <p>No deals awaiting review.</p>}
+      {queue.data?.map(row => <div key={row.id} className="rounded-xl border p-4 space-y-2">
+        <p>Deal #{row.id} · Item #{row.itemId} · {row.status} · Disputes {row.disputes}</p>
+        <p>{row.evidenceAt ? "Buyer reference submitted " + new Date(row.evidenceAt).toLocaleString() : "No buyer reference recorded"}</p>
+        <p className="text-sm text-muted-foreground">Cancellation retains evidence. BorrowBox cannot reverse payments.</p>
+        <Button variant="destructive" disabled={cancel.isPending} onClick={() => {
+          const reason = prompt("Cancel this deal? Enter an audit reason without payment details.")?.trim();
+          if (reason && (row.status === "DISPUTED" || row.status === "NEEDS_ATTENTION")) {
+            cancel.mutate({dealId:row.id, status:row.status, version:row.version, reason});
+          }
+        }}>Cancel after review</Button>
+      </div>)}
+    </CardContent>
+  </Card>;
 }

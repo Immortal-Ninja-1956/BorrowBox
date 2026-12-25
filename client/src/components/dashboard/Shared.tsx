@@ -68,7 +68,7 @@ export const statusLabels: Record<string, string> = {
   Shipped: "Meetup Arranged",
   DELIVERED: "Waiting for Buyer",
   CONFIRMED: "Awaiting Payment",
-  PAID: "Delivered & Paid",
+  PAID: "Recorded as complete",
   CANCELLED: "Cancelled",
   DISPUTED: "Disputed",
   NEEDS_ATTENTION: "Needs Attention",
@@ -429,7 +429,7 @@ export function DealCard({
       {deal.status === "PAID" && (
         <div className="bg-green-500/10 border border-green-500/25 rounded-xl p-4.5 mb-6 flex items-center justify-between flex-wrap gap-4">
           <p className="text-green-700 dark:text-green-400 font-bold text-sm">
-            ✅ Deal Complete — Delivered & Paid!
+            ✅ Completion recorded. Check your own account for payment.
           </p>
           <ReviewModal
             deal={deal}
@@ -442,8 +442,7 @@ export function DealCard({
       {deal.status === "CONFIRMED" && paymentReady && (
         <div className="bg-purple-500/10 border border-purple-500/25 rounded-xl p-4.5 mb-6">
           <p className="text-purple-600 dark:text-purple-400 font-bold text-sm">
-            ✓ Buyer has confirmed delivery. Waiting for buyer to scan your QR
-            code and release payment...
+            ✓ Buyer has confirmed delivery. Check payment directly with the buyer.
           </p>
         </div>
       )}
@@ -468,12 +467,10 @@ export function DealCard({
             <strong className="text-foreground font-tabular">
               ₹{deal.amount}
             </strong>{" "}
-            with the note{" "}
-            <strong className="text-foreground">BBX-{deal.id}</strong>. Never
+            {deal.paymentNote && <>with the note <strong className="text-foreground">{deal.paymentNote}</strong></>}. Never
             trust a screenshot. <br />
             <strong>2.</strong> Once you've verified the payment, ask the buyer
-            for their 6-digit PIN and enter it below to atomically complete the
-            deal.
+            for their 6-digit PIN and enter it below to record completion.
           </p>
 
           {isLocked ? (
@@ -497,7 +494,7 @@ export function DealCard({
                 PIN Verified & Deal Complete!
               </h3>
               <p className="text-xs text-muted-foreground">
-                Funds transferred & transaction locked on blockchain ledger.
+                BorrowBox recorded completion. Check your own bank account for settlement.
               </p>
             </motion.div>
           ) : (
@@ -635,7 +632,7 @@ export function PurchasedDealCard({
     Shipped: "Meetup Arranged",
     DELIVERED: "Action Required: Confirm Handover",
     CONFIRMED: "Payment Ready",
-    PAID: "Paid",
+    PAID: "Completed",
     CANCELLED: "Cancelled",
     DISPUTED: "Disputed",
     NEEDS_ATTENTION: "Needs Attention",
@@ -761,7 +758,7 @@ export function PurchasedDealCard({
                 variant={isConfirmed ? "outline" : "secondary"}
                 className="w-full md:w-auto rounded-xl px-5 h-10 font-bold text-xs border-border"
               >
-                {isConfirmed ? "View Payment QR Code" : "Track Order / Confirm"}
+                {isConfirmed ? "View deal details" : "Track Order / Confirm"}
               </Button>
             )
           )}

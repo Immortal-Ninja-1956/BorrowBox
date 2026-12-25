@@ -342,7 +342,7 @@ async function retireItem(tx: Transaction, itemId: number, owner?: number) {
   await tx.update(items).set({ deletedAt: new Date() }).where(eq(items.id, itemId));
 }
 
-export async function deleteItem(itemId: number, owner?: number) {
+export async function deleteItem(itemId: number, owner: number) {
   const db = await getDb();
   return db.transaction(tx => retireItem(tx, itemId, owner));
 }
@@ -427,13 +427,20 @@ export async function revealDealPin(dealId: number, buyerId: number) {
   });
 }
 
-export async function setDealUtr(dealId: number, utr: string) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  return await db
-    .update(deals)
-    .set({ utr, utrSubmittedAt: new Date() })
-    .where(eq(deals.id, dealId));
+export async function setDealUtr(dealId: number, utr: string, buyerId: number) {
+  try {
+    await withLockedDeal(dealId, async (tx, deal) => {
+      if (deal.buyerId !== buyerId) throw new PublicError({ code: "FORBIDDEN" });
+      if (deal.utr !== null || !["PAID", "DISPUTED"].includes(deal.status)) {
+        conflict("Evidence already submitted or deal state changed.");
+      }
+      await tx.update(deals).set({ utr, utrSubmittedAt: new Date() }).where(eq(deals.id, dealId));
+    }, buyerId);
+  } catch (error) {
+    const cause = error instanceof Error ? error.cause ?? error : error;
+    if ((cause as { code?: string })?.code === "23505") conflict("This reference is already in use.");
+    throw error;
+  }
 }
 
 export async function isDuplicateUtr(utr: string, excludeDealId: number): Promise<boolean> {
@@ -633,7 +640,7 @@ async function finishSale(tx: Transaction, deal: Deal, item: Item, actorId: numb
       await transition(tx, other, "CANCELLED", actorId, "Listing sold to another buyer");
     }
   }
-  await transition(tx, deal, "PAID", actorId, "Deal payment completed");
+  await transition(tx, deal, "PAID", actorId, "Completion recorded by BorrowBox");
   await tx.update(items).set({ status: "SOLD" }).where(eq(items.id, item.id));
 }
 
@@ -722,10 +729,13 @@ export async function confirmDeliveryAtomically(
 }
 
 export async function advanceDealStatusAtomically(
-  dealId: number, expected: Status, status: "OPEN" | "Shipped" | "DELIVERED", actorId: number,
+  dealId: number, expected: Status, status: "OPEN" | "Shipped" | "DELIVERED", actorId: number, recoveryVersion?: string,
 ) {
   await withLockedDeal(dealId, async (tx, deal, item) => {
     if (actorId !== deal.sellerId) throw new PublicError({ code: "FORBIDDEN" });
+    if (isDealFrozen(deal.status) ? recoveryVersion !== deal.updatedAt.toISOString() : recoveryVersion !== undefined) {
+      conflict("Review the current dispute before resuming handover.");
+    }
     if (deal.status !== expected || item.status === "SOLD" || item.deletedAt) {
       conflict("The listing or deal has changed. Refresh before continuing.");
     }
@@ -735,7 +745,7 @@ export async function advanceDealStatusAtomically(
     if (others.some(d => ["Shipped", "DELIVERED", "CONFIRMED", "PAID"].includes(d.status))) {
       conflict("Another active deal is already in progress for this item.");
     }
-    await transition(tx, deal, status, actorId, `Advanced status to ${status}`);
+    await transition(tx, deal, status, actorId, recoveryVersion ? "Seller resumed handover after review" : `Advanced status to ${status}`);
     await tx.update(items).set({ status }).where(eq(items.id, item.id));
     if (deal.buyerConfirmed || deal.upiQrCode) {
       await tx.update(deals).set({ buyerConfirmed: 0, upiQrCode: null }).where(eq(deals.id, dealId));
@@ -746,7 +756,7 @@ export async function advanceDealStatusAtomically(
         await transition(tx, other, "CANCELLED", actorId, "Auto-cancelled due to another deal progressing");
       }
     }
-  });
+  }, actorId);
 }
 
 export async function cancelDealAtomically(
@@ -762,13 +772,32 @@ export async function cancelDealAtomically(
   });
 }
 
-export async function cancelDealAsAdmin(dealId: number, adminId: number) {
-  await withLockedDeal(dealId, async (tx, deal, item) => {
-    await cancelAndReconcile(tx, deal, item, adminId, "Cancelled by administrator");
-    await tx.insert(admin_actions).values({
-      adminId, action: "CANCEL_DEAL", targetId: dealId,
-      details: `Cancelled deal ID ${dealId}`,
-    });
+export function cancelDealAsAdmin(dealId: number, adminId: number, review?: {
+  status: "DISPUTED" | "NEEDS_ATTENTION"; version: string; reason: string;
+}) {
+  return audited({ adminId, action: "CANCEL_DEAL", targetId: dealId, details: review?.reason ?? "Cancelled by administrator" },
+    tx => lockedDeal(tx, dealId, async (tx, deal, item) => {
+      if (deal.sellerId === adminId || deal.buyerId === adminId) throw new PublicError({ code: "FORBIDDEN" });
+      if (review || isDealFrozen(deal.status)) {
+        if (!review || review.status !== deal.status || review.version !== deal.updatedAt.toISOString()) {
+          conflict("Review the latest evidence before resolving this deal.");
+        }
+      }
+      await cancelAndReconcile(tx, deal, item, adminId, "Cancelled by administrator");
+    }));
+}
+
+export async function getFrozenDeals(adminId: number) {
+  const db = await getDb();
+  return db.transaction(async tx => {
+    await requireAdmin(tx, adminId);
+    const rows = await tx.select({
+      id: deals.id, status: deals.status, updatedAt: deals.updatedAt, evidenceAt: deals.utrSubmittedAt,
+      disputes: deals.disputeCount, itemId: deals.itemId,
+    }).from(deals).where(and(inArray(deals.status, ["DISPUTED", "NEEDS_ATTENTION"]),
+      ne(deals.sellerId, adminId), or(isNull(deals.buyerId), ne(deals.buyerId, adminId))))
+      .orderBy(asc(deals.updatedAt));
+    return rows.map(({updatedAt,...row}) => ({...row, version: updatedAt.toISOString()}));
   });
 }
 
@@ -848,10 +877,8 @@ export async function recomputeUserTrustScore(userId: number, externalTx?: any) 
   }
 }
 
-export async function recomputeAllUserTrustScores() {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-
+export function recomputeAllUserTrustScores(adminId: number) {
+  return audited({ adminId, action: "RECOMPUTE_TRUST_SCORES", targetId: 0 }, async db => {
   await db.execute(sql`
     UPDATE users
     SET "trustScore" = COALESCE(
@@ -866,6 +893,7 @@ export async function recomputeAllUserTrustScores() {
 
   const userCount = await db.select({ count: sql<number>`count(*)` }).from(users);
   return Number(userCount[0]?.count || 0);
+  });
 }
 
 export async function createReview(review: InsertReview) {
@@ -963,12 +991,14 @@ export async function getAllUsersAdmin(options?: { limit?: number; offset?: numb
     .offset(offset);
 }
 
-export async function updateUserBanStatus(userId: number, isBanned: number) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  const changed = await db.update(users).set({ isBanned })
-    .where(and(eq(users.id, userId), isNull(users.deletedAt))).returning({ id: users.id });
-  if (!changed.length) conflict("Account no longer available.");
+export function updateUserBanStatus(userId: number, isBanned: 0 | 1, adminId: number) {
+  return audited({ adminId, action: isBanned ? "BAN_USER" : "UNBAN_USER", targetId: userId }, async tx => {
+    const changed = await tx.update(users).set({ isBanned }).where(and(
+      eq(users.id, userId), eq(users.role, "user"), ne(users.id, adminId),
+      ne(users.isBanned, isBanned), isNull(users.deletedAt)
+    )).returning({ id: users.id });
+    if (!changed.length) conflict("Account unavailable, protected or already in this state.");
+  });
 }
 
 export async function getPlatformStats() {
@@ -1051,16 +1081,13 @@ export async function getAllItemReportsAdmin(options?: { limit?: number; offset?
     .offset(offset);
 }
 
-export async function updateItemReportStatus(
-  reportId: number,
-  status: "OPEN" | "RESOLVED" | "DISMISSED"
-) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  return await db
-    .update(item_reports)
-    .set({ status })
-    .where(eq(item_reports.id, reportId));
+export function updateItemReportStatus(reportId: number, status: "OPEN" | "RESOLVED" | "DISMISSED", adminId: number) {
+  return audited({ adminId, action: "UPDATE_REPORT_STATUS", targetId: reportId, details: status }, async tx => {
+    const changed = await tx.update(item_reports).set({ status }).where(and(
+      eq(item_reports.id, reportId), ne(item_reports.status, status)
+    )).returning({ id: item_reports.id });
+    if (!changed.length) conflict("Report missing or unchanged.");
+  });
 }
 
 // ─── Token Revocation ────────────────────────────────────────────────────────
@@ -1097,14 +1124,25 @@ export async function isTokenRevoked(tokenHash: string): Promise<boolean> {
 
 // ─── Admin Audit Trail ────────────────────────────────────────────────────────
 
-export async function logAdminAction(data: InsertAdminAction) {
+async function requireAdmin(tx: Transaction, adminId: number) {
+  const [admin] = await tx.select({ id: users.id }).from(users).where(and(
+    eq(users.id, adminId), eq(users.role, "admin"), isNull(users.deletedAt), eq(users.isBanned, 0)
+  )).for("share");
+  if (!admin) throw new PublicError({ code: "FORBIDDEN" });
+}
+
+async function audited<T>(entry: InsertAdminAction, mutate: (tx: Transaction) => Promise<T>) {
   const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  const [result] = await db
-    .insert(admin_actions)
-    .values(data)
-    .returning({ insertId: admin_actions.id });
-  return result.insertId;
+  return db.transaction(async tx => {
+    await requireAdmin(tx, entry.adminId);
+    const result = await mutate(tx);
+    await tx.insert(admin_actions).values(entry);
+    return result;
+  });
+}
+
+export function removeListingAsAdmin(itemId: number, adminId: number) {
+  return audited({ adminId, action: "DELETE_ITEM", targetId: itemId }, tx => retireItem(tx, itemId));
 }
 
 export async function getAdminActions(limit = 100) {
@@ -1170,17 +1208,12 @@ export async function getAllItemRejectionsAdmin() {
     .orderBy(desc(item_rejections.createdAt));
 }
 
-export async function updateItemRejectionStatus(
-  rejectionId: number,
-  status: "PENDING" | "APPROVED" | "DISMISSED"
-) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  return db.transaction(async tx => {
-    const [row] = await tx.select().from(item_rejections).where(eq(item_rejections.id, rejectionId)).for("update");
-    if (status === "PENDING" && row) await lockActiveUsers(tx, row.userId);
-    if (status === "PENDING" && row?.imageUrl) await holdReviewPhoto(tx, row.userId, row.imageUrl);
-    await tx.update(item_rejections).set({ status }).where(eq(item_rejections.id, rejectionId));
+export function dismissRejection(rejectionId: number, adminId: number) {
+  return audited({ adminId, action: "UPDATE_REJECTION_STATUS", targetId: rejectionId, details: "DISMISSED" }, async tx => {
+    const changed = await tx.update(item_rejections).set({ status: "DISMISSED" }).where(and(
+      eq(item_rejections.id, rejectionId), eq(item_rejections.status, "PENDING"), ne(item_rejections.userId, adminId)
+    )).returning({ id: item_rejections.id });
+    if (!changed.length) conflict("No eligible pending rejection.");
   });
 }
 
@@ -1189,14 +1222,15 @@ export async function approveRejectionAndCreateItem(rejectionId: number, adminId
   if (!db) throw new Error("Database not available");
 
   return await db.transaction(async (tx) => {
+    await requireAdmin(tx, adminId);
     const [rejection] = await tx
       .select()
       .from(item_rejections)
       .where(eq(item_rejections.id, rejectionId))
       .for("update");
 
-    if (!rejection) throw new Error("Rejection record not found");
-    if (rejection.status === "APPROVED") throw new Error("Rejection already approved");
+    if (!rejection) conflict("Rejection record not found");
+    if (rejection.status !== "PENDING" || rejection.userId === adminId) conflict("Not eligible for approval.");
 
     await lockActiveUsers(tx, rejection.userId);
     if (rejection.imageUrl) await holdReviewPhoto(tx, rejection.userId, rejection.imageUrl);

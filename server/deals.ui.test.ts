@@ -30,6 +30,7 @@ describe("Deal handoff screens", () => {
     ["DELIVERED", 0, false],
     ["CONFIRMED", 0, false],
     ["CONFIRMED", 1, true],
+    ["DISPUTED", 0, false],
     ["DISPUTED", 1, false],
     ["NEEDS_ATTENTION", 1, false],
     ["CANCELLED", 1, false],
@@ -55,9 +56,10 @@ describe("Deal handoff screens", () => {
     if (status === "DISPUTED") expect(buyer).toContain("Submit Payment Evidence");
     const seller = renderToStaticMarkup(createElement(Router, {
       ssrPath: "/", children: createElement(DealCard, {
-        deal, statusFlow, statusLabels, onStatusUpdate: vi.fn(), onCancel: vi.fn(), isUpdating: false,
+        deal: { ...deal, paymentNote: "BBX-1-123abc" }, statusFlow, statusLabels, onStatusUpdate: vi.fn(), onCancel: vi.fn(), isUpdating: false,
       }),
     }));
+    expect(seller.includes("BBX-1-123abc")).toBe(ready);
     expect(seller.includes("Complete the Deal (Secure Handshake)")).toBe(ready);
   });
 });

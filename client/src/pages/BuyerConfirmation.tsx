@@ -119,7 +119,7 @@ export default function BuyerConfirmation() {
     deal
       ? `Deal #${deal.id} - ${deal.item?.title || "Confirmation"}`
       : "Delivery confirmation",
-    "Confirm item delivery, access the secure UPI QR code, and complete your purchase handshake."
+    "Confirm item delivery, check available payment details, and complete your purchase handshake."
   );
 
   const confirmDeliveryMutation = trpc.deals.confirmDelivery.useMutation({
@@ -346,7 +346,7 @@ export default function BuyerConfirmation() {
                 }`}
               >
                 {isPaid
-                  ? "Delivered & Paid"
+                  ? "Completed"
                   : deal.status === "CONFIRMED"
                     ? "Payment Ready"
                     : deal.status === "DELIVERED"
@@ -376,13 +376,12 @@ export default function BuyerConfirmation() {
               <div className="flex items-center gap-3 mb-4">
                 <BadgeCheck className="w-10 h-10 text-green-600" />
                 <h3 className="text-xl font-bold text-green-900">
-                  Deal Complete — Delivered & Paid!
+                  Deal complete
                 </h3>
               </div>
               <p className="text-green-800">
-                This deal has been successfully completed. The item has been
-                delivered and payment has been made. Thank you for using
-                BorrowBox!
+                BorrowBox recorded this deal as complete. We do not transfer funds
+                or verify settlement. Check your bank or payment app.
               </p>
             </div>
 

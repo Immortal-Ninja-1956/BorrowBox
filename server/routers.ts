@@ -28,6 +28,7 @@ import {
   getDealsBySellerId,
   getDealsByBuyerId,
   cancelDealAsAdmin,
+  getFrozenDeals,
   updateUserResetToken,
   getUserByResetToken,
   createReview,
@@ -53,11 +54,11 @@ import {
   completeDealAtomically,
   confirmDeliveryAtomically,
   advanceDealStatusAtomically,
-  logAdminAction,
+  removeListingAsAdmin,
   getAdminActions,
   createItemRejection,
   getAllItemRejectionsAdmin,
-  updateItemRejectionStatus,
+  dismissRejection,
   approveRejectionAndCreateItem,
   getDealEventsByDealId,
   getAllDealEventsAdmin,
@@ -578,7 +579,7 @@ export const appRouter = router({
       }),
 
     getBySeller: protectedProcedure.query(
-      async ({ ctx }) => (await getDealsBySellerId(ctx.user.id)).map(view.dashboard)
+      async ({ ctx }) => (await getDealsBySellerId(ctx.user.id)).map(view.sellerDashboard)
     ),
 
     getByBuyer: protectedProcedure.query(
@@ -590,6 +591,7 @@ export const appRouter = router({
         z.object({
           dealId: z.number(),
           status: z.enum(["OPEN", "Shipped", "DELIVERED"]),
+          recoveryVersion: z.string().datetime().optional(),
         })
       )
       .mutation(async ({ ctx, input }) => {
@@ -600,7 +602,7 @@ export const appRouter = router({
           throw new PublicError({ code: "FORBIDDEN" });
         }
 
-        await advanceDealStatusAtomically(input.dealId, deal.status, input.status, ctx.user.id);
+        await advanceDealStatusAtomically(input.dealId, deal.status, input.status, ctx.user.id, input.recoveryVersion);
 
         // Notify buyer
         if (deal.buyerId) {
@@ -628,7 +630,7 @@ export const appRouter = router({
           });
         const seller = await getUserById(deal.sellerId);
         let qrCode: string | undefined = undefined;
-        if (seller?.upiId && seller?.upiName) {
+        if (seller?.upiId?.trim() && seller.upiName?.trim()) {
           qrCode = generateUpiQrCode(
             seller.upiId,
             seller.upiName,
@@ -769,7 +771,7 @@ export const appRouter = router({
             message: "This UTR has already been used on another deal",
           });
         }
-        await setDealUtr(input.dealId, input.utr);
+        await setDealUtr(input.dealId, input.utr, ctx.user.id);
         return { success: true };
       }),
 
@@ -939,27 +941,23 @@ export const appRouter = router({
         return await getAllUsersAdmin({ limit: input?.limit, offset: input?.offset });
       }),
     banUser: adminProcedure
-      .input(z.object({ userId: z.number(), isBanned: z.number() }))
+      .input(z.object({ userId: z.number(), isBanned: z.union([z.literal(0), z.literal(1)]) }))
       .mutation(async ({ ctx, input }) => {
-        await updateUserBanStatus(input.userId, input.isBanned);
-        await logAdminAction({
-          adminId: ctx.user.id,
-          action: input.isBanned ? "BAN_USER" : "UNBAN_USER",
-          targetId: input.userId,
-          details: input.isBanned ? `Banned user ID ${input.userId}` : `Unbanned user ID ${input.userId}`,
-        });
+        await updateUserBanStatus(input.userId, input.isBanned, ctx.user.id);
         return { success: true };
       }),
     deleteItem: adminProcedure
       .input(z.object({ itemId: z.number() }))
       .mutation(async ({ ctx, input }) => {
-        await deleteItem(input.itemId);
-        await logAdminAction({
-          adminId: ctx.user.id,
-          action: "DELETE_ITEM",
-          targetId: input.itemId,
-          details: `Deleted item ID ${input.itemId}`,
-        });
+        await removeListingAsAdmin(input.itemId, ctx.user.id);
+        return { success: true };
+      }),
+    frozenDeals: adminProcedure.query(({ctx}) => getFrozenDeals(ctx.user.id)),
+    resolveByCancellation: adminProcedure
+      .input(z.object({dealId:z.number().int().positive(),status:z.enum(["DISPUTED","NEEDS_ATTENTION"]),
+        version:z.string().datetime(), reason:z.string().trim().min(1).max(500)}))
+      .mutation(async ({ctx,input}) => {
+        await cancelDealAsAdmin(input.dealId, ctx.user.id, input);
         return { success: true };
       }),
     deleteDeal: adminProcedure
@@ -988,13 +986,7 @@ export const appRouter = router({
         })
       )
       .mutation(async ({ ctx, input }) => {
-        await updateItemReportStatus(input.reportId, input.status);
-        await logAdminAction({
-          adminId: ctx.user.id,
-          action: "UPDATE_REPORT_STATUS",
-          targetId: input.reportId,
-          details: `Updated report status to ${input.status}`,
-        });
+        await updateItemReportStatus(input.reportId, input.status, ctx.user.id);
         return { success: true };
       }),
     getAuditLogs: adminProcedure.query(async () => {
@@ -1007,17 +999,11 @@ export const appRouter = router({
       .input(
         z.object({
           rejectionId: z.number(),
-          status: z.enum(["PENDING", "APPROVED", "DISMISSED"]),
+          status: z.literal("DISMISSED"),
         })
       )
       .mutation(async ({ ctx, input }) => {
-        await updateItemRejectionStatus(input.rejectionId, input.status);
-        await logAdminAction({
-          adminId: ctx.user.id,
-          action: "UPDATE_REJECTION_STATUS",
-          targetId: input.rejectionId,
-          details: `Updated rejection status to ${input.status}`,
-        });
+        await dismissRejection(input.rejectionId, ctx.user.id);
         return { success: true };
       }),
     approveRejection: adminProcedure
@@ -1030,13 +1016,7 @@ export const appRouter = router({
       return await getAllDealEventsAdmin();
     }),
     recomputeTrustScores: adminProcedure.mutation(async ({ ctx }) => {
-      const count = await recomputeAllUserTrustScores();
-      await logAdminAction({
-        adminId: ctx.user.id,
-        action: "RECOMPUTE_TRUST_SCORES",
-        targetId: 0,
-        details: `Recomputed trust scores for ${count} users`,
-      });
+      const count = await recomputeAllUserTrustScores(ctx.user.id);
       return { success: true, count };
     }),
   }),

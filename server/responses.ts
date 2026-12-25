@@ -45,6 +45,19 @@ export function offer(deal: Deal) {
   return itemHistory.parse(deal);
 }
 
+// Read the stored note, including legacy formats. Never expose the payment URI to sellers.
+export function sellerDashboard(deal: Deal) {
+  let paymentNote: string | null = null;
+  if (deal.upiQrCode && canCompleteDeal(deal)) {
+    try {
+      const note = new URL(deal.upiQrCode).searchParams.get("tn");
+      if (note && /^BBX-[0-9]+(?:-[a-z0-9]+)?$/i.test(note)) paymentNote = note;
+    } catch { /* Unknown legacy format, omit the note. */ }
+  }
+  return { ...dashboard(deal), paymentNote,
+    recoveryVersion: ["DISPUTED","NEEDS_ATTENTION"].includes(deal.status) ? deal.updatedAt.toISOString() : undefined };
+}
+
 export function dashboard(deal: Deal) {
   return { ...withItem.parse(deal), upiQrCode: null, utr: null };
 }
