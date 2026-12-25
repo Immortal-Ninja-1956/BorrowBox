@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { trpc } from "@/lib/trpc";
-import { toast } from "sonner";
+import { useToast } from "@/components/Notifications";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { StarRating } from "@/components/ui/star-rating";
@@ -24,6 +24,7 @@ export function ReviewModal({
   triggerOpen?: boolean;
   onTriggerOpenHandled?: () => void;
 }) {
+  const toast = useToast();
   const [isOpen, setIsOpen] = useState(false);
   const [rating, setRating] = useState(0);
   const [comment, setComment] = useState("");

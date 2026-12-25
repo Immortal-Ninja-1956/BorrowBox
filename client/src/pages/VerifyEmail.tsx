@@ -4,12 +4,13 @@ import { useLocation } from "wouter";
 import { supabase } from "@/lib/supabase";
 import { Loader2, CheckCircle, Mail, RefreshCw } from "lucide-react";
 import { useState } from "react";
-import { toast } from "sonner";
+import { useToast } from "@/components/Notifications";
 import { useAuth } from "@/_core/hooks/useAuth";
 
 import { usePageMetadata } from "@/_core/hooks/usePageMetadata";
 
 export default function VerifyEmail() {
+  const toast = useToast();
   const [, setLocation] = useLocation();
   const { isAuthenticated } = useAuth();
   const email = new URLSearchParams(window.location.search).get("email");

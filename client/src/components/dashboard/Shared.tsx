@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { canCompleteDeal, canParticipantCancel, isValidDealTransition, pinRecovery } from "@shared/dealLifecycle";
-import { toast } from "sonner";
+import { useToast } from "@/components/Notifications";
 import { Button } from "@/components/ui/button";
 import {
   InputOTP,
@@ -60,6 +60,7 @@ export function DealCard({
   triggerReviewOpen?: boolean;
   onTriggerReviewOpenHandled?: () => void;
 }) {
+  const toast = useToast();
   const paymentReady = canCompleteDeal(deal) && deal.item?.status === "DELIVERED" && !deal.item.deletedAt;
   const [pin, setPin] = useState("");
   const [isSuccess, setIsSuccess] = useState(false);

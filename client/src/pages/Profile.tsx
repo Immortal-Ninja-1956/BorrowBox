@@ -10,12 +10,13 @@ import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { ArrowLeft, Star } from "lucide-react";
 import { useState, useEffect } from "react";
-import { toast } from "sonner";
+import { useToast } from "@/components/Notifications";
 import { StarRating } from "@/components/ui/star-rating";
 
 import { usePageMetadata } from "@/_core/hooks/usePageMetadata";
 
 export default function Profile() {
+  const toast = useToast();
   const { isAuthenticated, user, loading: authLoading } = useAuth();
   const [, setLocation] = useLocation();
   const scope = sessions.snapshot();

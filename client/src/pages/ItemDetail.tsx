@@ -13,7 +13,7 @@ import {
   ChevronRight,
   Star,
 } from "lucide-react";
-import { toast } from "sonner";
+import { useToast } from "@/components/Notifications";
 import {
   Dialog,
   DialogContent,
@@ -37,6 +37,7 @@ import { usePageMetadata } from "@/_core/hooks/usePageMetadata";
 import { statusLabels as dealLabels } from "@/lib/dealLabels";
 
 export default function ItemDetail() {
+  const toast = useToast();
   const { isAuthenticated, user, loading: authLoading } = useAuth();
   const [location, setLocation] = useLocation();
   const { id } = useParams<{ id: string }>();
@@ -391,6 +392,7 @@ function ReportListingModal({
   const [reason, setReason] = useState("");
   const [description, setDescription] = useState("");
 
+  const toast = useToast();
   const reportMutation = trpc.items.report.useMutation({
     onSuccess: () => {
       toast.success("Listing reported successfully. Our team will review it.");

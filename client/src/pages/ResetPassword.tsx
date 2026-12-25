@@ -7,11 +7,12 @@ import { sessions } from "@/lib/sessionStore";
 import { supabase } from "@/lib/supabase";
 import { ArrowLeft, KeyRound, CheckCircle, Loader2 } from "lucide-react";
 import { useState, useEffect } from "react";
-import { toast } from "sonner";
+import { useToast } from "@/components/Notifications";
 
 import { usePageMetadata } from "@/_core/hooks/usePageMetadata";
 
 export default function ResetPassword() {
+  const toast = useToast();
   const [, setLocation] = useLocation();
 
   usePageMetadata(

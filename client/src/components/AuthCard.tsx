@@ -6,7 +6,7 @@ import { Link } from "wouter";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { useLocation } from "wouter";
-import { toast } from "sonner";
+import { useToast } from "@/components/Notifications";
 import { usePageMetadata } from "@/_core/hooks/usePageMetadata";
 
 export function AuthCard({ children }: { children: ReactNode }) {
@@ -77,6 +77,7 @@ export function PasswordField({
 }
 
 export function AccountAccess({ register = false }: { register?: boolean }) {
+  const toast = useToast();
   const [, setLocation] = useLocation();
   const { isAuthenticated } = useAuth();
   useEffect(() => {

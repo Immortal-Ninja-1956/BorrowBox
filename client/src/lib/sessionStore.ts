@@ -16,6 +16,7 @@ export function browserSessionId(token?: string): string | undefined {
 
 function createScope(generation: number, session: Identity | null) {
   const controller = new AbortController();
+  const reviewReminders = new Set<number>();
   const queryClient: QueryClient = new QueryClient({
     mutationCache: new MutationCache({
       // A rejected submission can persist a review. A lost response may follow a commit.
@@ -28,7 +29,7 @@ function createScope(generation: number, session: Identity | null) {
   });
   let token = session?.access_token;
   return {
-    generation, queryClient, sessionId: browserSessionId(token),
+    generation, queryClient, reviewReminders, sessionId: browserSessionId(token),
     departingToken: () => token,
     id: session?.user.id, email: session?.user.email?.toLowerCase(),
     rotate(next: string | undefined) { token = next; },
@@ -50,6 +51,7 @@ function createScope(generation: number, session: Identity | null) {
     },
     dispose() {
       token = undefined;
+      reviewReminders.clear();
       controller.abort();
       void queryClient.cancelQueries();
       queryClient.clear();

@@ -3,10 +3,11 @@ import { usePageMetadata } from "@/_core/hooks/usePageMetadata";
 import ItemForm, { ItemFormData } from "@/components/ItemForm";
 import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
-import { toast } from "sonner";
+import { useToast } from "@/components/Notifications";
 import { Link, useLocation, useParams } from "wouter";
 
 export default function EditPost() {
+  const toast = useToast();
   const { isAuthenticated, user, loading: authLoading } = useAuth();
   const [, setLocation] = useLocation();
   const { id } = useParams<{ id: string }>();

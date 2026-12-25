@@ -15,7 +15,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
-import { toast } from "sonner";
+import { useToast } from "@/components/Notifications";
 import { Loader2 } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -29,6 +29,7 @@ import {
 import { usePageMetadata } from "@/_core/hooks/usePageMetadata";
 
 export default function AdminDashboard() {
+  const toast = useToast();
   usePageMetadata("Admin Dashboard", "BorrowBox administration panel.");
   const { user, loading: userLoading } = useAuth();
 
@@ -698,6 +699,7 @@ export default function AdminDashboard() {
 }
 
 function Disputes() {
+  const toast = useToast();
   const state = usePage();
   const queue = trpc.admin.queues.frozen.useQuery({page:state.page});
   useClamp(state, queue.data);

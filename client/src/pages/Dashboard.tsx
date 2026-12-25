@@ -11,7 +11,8 @@ import {
   Star,
   AlertTriangle,
 } from "lucide-react";
-import { toast } from "sonner";
+import { useToast } from "@/components/Notifications";
+import { sessions } from "@/lib/sessionStore";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { usePageMetadata } from "@/_core/hooks/usePageMetadata";
 import { MotionConfig } from "framer-motion";
@@ -48,6 +49,8 @@ const BuyerDeals = React.lazy(
 );
 
 export default function Dashboard() {
+  const toast = useToast();
+  const scope = sessions.snapshot();
   const { isAuthenticated, loading: authLoading } = useAuth();
   const [, setLocation] = useLocation();
 
@@ -76,7 +79,7 @@ export default function Dashboard() {
 
   // Proactive review nudge for PAID deals
   useEffect(() => {
-    if (!buyerDeals && !deals) return;
+    if (!scope?.id || scope !== sessions.snapshot()) return;
 
     // Find any PAID deal where the user is buyer or seller that hasn't been nudged yet
     const paidBuyerDeal = buyerDeals?.find(
@@ -86,10 +89,9 @@ export default function Dashboard() {
 
     const dealToNudge = paidBuyerDeal || paidSellerDeal;
     if (dealToNudge) {
-      const storageKey = `nudged-review-${dealToNudge.id}`;
-      if (!sessionStorage.getItem(storageKey)) {
-        sessionStorage.setItem(storageKey, "true");
-        toast.custom(
+      if (!scope.reviewReminders.has(dealToNudge.id)) {
+        scope.reviewReminders.add(dealToNudge.id);
+        const id = toast.custom(
           t => (
             <div className="bg-card border border-border/85 rounded-xl p-5 shadow-xl max-w-sm flex flex-col gap-3.5 border-amber-500/20">
               <div className="flex items-start gap-3">
@@ -117,6 +119,7 @@ export default function Dashboard() {
                 </Button>
                 <Button
                   onClick={() => {
+                    if (scope !== sessions.snapshot()) return;
                     toast.dismiss(t);
                     setTab(paidBuyerDeal ? "purchases" : "listings");
                     setOpenReviewDealId(dealToNudge.id);
@@ -130,9 +133,10 @@ export default function Dashboard() {
           ),
           { duration: 8000 }
         );
+        return () => toast.dismiss(id);
       }
     }
-  }, [buyerDeals, deals]);
+  }, [buyerDeals, deals, scope, toast]);
 
   if (
     authLoading ||

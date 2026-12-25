@@ -44,10 +44,14 @@ it("keeps rotations scoped and replaces caches on a separate login to the same a
   emit(session(id));
   const original = sessions.snapshot()!;
   original.queryClient.setQueryData(["private"], "profile");
+  original.reviewReminders.add(42);
   emit(session(id));
   expect(sessions.snapshot()).toBe(original);
+  expect(original.reviewReminders.has(42)).toBe(true);
   emit(session());
   expect(sessions.snapshot()).not.toBe(original);
+  expect(original.reviewReminders.size).toBe(0);
+  expect(sessions.snapshot()?.reviewReminders.size).toBe(0);
   expect(original.queryClient.getQueryData(["private"])).toBeUndefined();
   const beforeRetry = sessions.snapshot()!;
   retryAuthorization();

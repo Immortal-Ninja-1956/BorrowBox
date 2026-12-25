@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { useLocation } from "wouter";
 import { PurchasedDealCard } from "./Shared";
 import { trpc } from "@/lib/trpc";
-import { toast } from "sonner";
+import { useToast } from "@/components/Notifications";
 
 export default function BuyerDeals({
   paging,
@@ -16,6 +16,7 @@ export default function BuyerDeals({
   openReviewDealId: number | null;
   setOpenReviewDealId: (id: number | null) => void;
 }) {
+  const toast = useToast();
   const [, setLocation] = useLocation();
 
   const cancelDealMutation = trpc.deals.cancel.useMutation({

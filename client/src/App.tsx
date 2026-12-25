@@ -1,4 +1,4 @@
-import { Toaster } from "@/components/ui/sonner";
+import { SessionNotifications } from "@/components/Notifications";
 import NotFound from "@/pages/NotFound";
 import { Route, Switch, useLocation } from "wouter";
 import ErrorBoundary from "./components/ErrorBoundary";
@@ -84,9 +84,10 @@ function App() {
               Skip to content
             </a>
             <OfflineBanner />
-            <Toaster position="bottom-right" />
-            <Navbar />
-            <Router />
+            <SessionNotifications>
+              <Navbar />
+              <Router />
+            </SessionNotifications>
         </ThemeProvider>
     </ErrorBoundary>
   );

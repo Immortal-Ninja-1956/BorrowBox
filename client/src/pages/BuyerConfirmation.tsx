@@ -13,7 +13,7 @@ import {
   Eye,
 } from "lucide-react";
 import { useState } from "react";
-import { toast } from "sonner";
+import { useToast } from "@/components/Notifications";
 import { QRCodeSVG as QRCode } from "qrcode.react";
 import {
   AlertDialog,
@@ -33,6 +33,7 @@ import DealTimeline from "@/components/dashboard/DealTimeline";
 
 // Local to this deal and PIN generation. Never prefetch or cache the plaintext.
 function PinReveal({ dealId }: { dealId: number }) {
+  const toast = useToast();
   const { client } = trpc.useUtils();
   const [pin, setPin] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -85,6 +86,7 @@ function PinReveal({ dealId }: { dealId: number }) {
 }
 
 export default function BuyerConfirmation() {
+  const toast = useToast();
   const { isAuthenticated, user, loading: authLoading } = useAuth();
   const [, setLocation] = useLocation();
   const { dealId } = useParams<{ dealId: string }>();

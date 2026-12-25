@@ -5,11 +5,12 @@ import { useLocation } from "wouter";
 import { supabase } from "@/lib/supabase";
 import { ArrowLeft, CheckCircle, Mail } from "lucide-react";
 import { useState } from "react";
-import { toast } from "sonner";
+import { useToast } from "@/components/Notifications";
 
 import { usePageMetadata } from "@/_core/hooks/usePageMetadata";
 
 export default function ForgotPassword() {
+  const toast = useToast();
   const [, setLocation] = useLocation();
   const [email, setEmail] = useState("");
   const [submitted, setSubmitted] = useState(false);

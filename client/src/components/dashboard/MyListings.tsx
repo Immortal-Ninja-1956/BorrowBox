@@ -2,7 +2,7 @@ import { Pager, type Paging } from "../Pager";
 import { Button } from "@/components/ui/button";
 import { Edit2, Trash2 } from "lucide-react";
 import { useLocation } from "wouter";
-import { toast } from "sonner";
+import { useToast } from "@/components/Notifications";
 import { trpc } from "@/lib/trpc";
 import { getCategoryMeta } from "@/lib/listingMetadata";
 import {
@@ -24,6 +24,7 @@ export default function MyListings({
   info: Paging; change: (page: number) => void;
   sellerItems: any[];
 }) {
+  const toast = useToast();
   const [, setLocation] = useLocation();
 
   const deleteItemMutation = trpc.items.delete.useMutation({
