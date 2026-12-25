@@ -54,8 +54,7 @@ export function sellerDashboard(deal: Deal) {
       if (note && /^BBX-[0-9]+(?:-[a-z0-9]+)?$/i.test(note)) paymentNote = note;
     } catch { /* Unknown legacy format, omit the note. */ }
   }
-  return { ...dashboard(deal), paymentNote,
-    recoveryVersion: ["DISPUTED","NEEDS_ATTENTION"].includes(deal.status) ? deal.updatedAt.toISOString() : undefined };
+  return { ...dashboard(deal), paymentNote };
 }
 
 export function dashboard(deal: Deal) {

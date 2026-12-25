@@ -387,7 +387,7 @@ export function DealCard({
         )}
       </div>
 
-      {deal.status !== "PAID" && deal.status !== "CANCELLED" && (
+      {!isDisputed && !needsAttention && deal.status !== "PAID" && deal.status !== "CANCELLED" && (
         <div className="mb-6 p-4 rounded-xl bg-muted/40 border border-border/30">
           <p className="text-xs text-muted-foreground mb-3 font-bold uppercase tracking-wider">
             Update Status Workflow:
@@ -421,7 +421,7 @@ export function DealCard({
             {isDisputed
               ? "⚠️ This deal is disputed. Please coordinate with the buyer."
               : "⚠️ This deal needs your attention."}
-            {" "}Payment is paused. Once resolved, mark the item delivered
+            {" "}Payment is paused. After administrator reopening, mark the item delivered
             and ask the buyer to confirm receipt again.
           </p>
         </div>

@@ -183,10 +183,9 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     const old = await review();
     await expect(f.third.admin.deleteDeal(f.key)).rejects.toThrow();
     await expect(f.buy.admin.frozenDeals()).rejects.toThrow();
-    const [{recoveryVersion}] = await f.sell.deals.getBySeller();
     await f.buy.deals.submitUtr({...f.key,utr:"995512345678"});
-    await expect(f.sell.deals.updateStatus({...f.key,status:"OPEN",recoveryVersion})).rejects.toThrow();
-    const resolve = (version: string) => f.third.admin.resolveByCancellation({...f.key, status:"DISPUTED", version, reason:"Both parties requested cancellation"});
+    await expect(f.sell.deals.updateStatus({...f.key,status:"OPEN"})).rejects.toThrow();
+    const resolve = (version: string) => f.third.admin.resolveFrozenDeal({decision:"CANCEL",...f.key, status:"DISPUTED", version, reason:"Both parties requested cancellation"});
     await expect(resolve(old.version)).rejects.toThrow();
     const latest = await review();
     expect(latest.evidenceAt).toBeTruthy();
@@ -252,6 +251,33 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     await sql`UPDATE users SET "trustScore"=1 WHERE id=${userId}`;
     await f.third.admin.recomputeTrustScores();
     expect(await stored()).toBe("3.50");
+  });
+
+  async function reopen(admin: ReturnType<typeof appRouter.createCaller>, dealId: number, status: "DISPUTED" | "NEEDS_ATTENTION") {
+    const { version } = (await admin.admin.frozenDeals()).find(row => row.id === dealId)!;
+    return admin.admin.resolveFrozenDeal({dealId, status, version, decision:"REOPEN", reason:"Issue resolved"});
+  }
+
+  it("excludes participating administrators, enforces reasons and restarts the expiry window", async () => {
+    const f = await confirmed();
+    await f.buy.deals.raiseDispute(f.key);
+    await f.buy.deals.submitUtr({...f.key,utr:"998888777766"});
+    await sql`UPDATE deals SET "createdAt"=now()-interval '7 days' WHERE id=${f.dealId}`;
+    const row = (await f.third.admin.frozenDeals()).find(r=>r.id===f.dealId)!;
+    await sql`UPDATE users SET role='admin' WHERE id=${f.seller.id}`;
+    const participant = appRouter.createCaller({user:{...f.seller,role:"admin"}} as TrpcContext);
+    const input = {...f.key, status:"DISPUTED", version:row.version, decision:"REOPEN", reason:"Reviewed"} as const;
+    await expect(participant.admin.resolveFrozenDeal(input)).rejects.toMatchObject({code:"FORBIDDEN"});
+    await expect(f.third.admin.resolveFrozenDeal({...input,reason:"  "})).rejects.toThrow();
+    await sql`ALTER TABLE admin_actions ADD CONSTRAINT fail_reopen CHECK(false) NOT VALID`;
+    try { await expect(f.third.admin.resolveFrozenDeal(input)).rejects.toThrow(); }
+    finally { await sql`ALTER TABLE admin_actions DROP CONSTRAINT fail_reopen`; }
+    expect((await f.deal()).status).toBe("DISPUTED");
+    await f.third.admin.resolveFrozenDeal(input);
+    await expireOldDeals();
+    expect(await f.deal()).toMatchObject({status:"OPEN",buyerConfirmed:0,utr:"998888777766",upiQrCode:null});
+    await expect(f.buy.deals.markPaid(f.key)).rejects.toThrow();
+    expect(await sql`SELECT id FROM admin_actions WHERE action='REOPEN_DEAL' AND "targetId"=${f.dealId}`).toHaveLength(1);
   });
 
   async function fixture() {
@@ -341,15 +367,15 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
   });
 
   it("never treats a buyer-only dispute as engagement and stops contact after payment", async () => {
-    const { sell, buy, itemId, seller, buyer, key, deliver } = await fixture();
+    const { sell, buy, third, itemId, seller, buyer, key, deliver } = await fixture();
     const contact = () => buy.user.getProfileById({ userId: seller.id, itemId });
     await sql`UPDATE users SET whatsapp='fixture' WHERE id=${seller.id}`;
     await sql`UPDATE users SET "whatsappVerified"=1 WHERE id=${seller.id}`;
     await buy.deals.raiseDispute(key);
     expect(await sellerContact(seller.id, buyer.id, itemId)).toBeNull();
     expect((await contact())?.whatsapp).toBeNull();
-    const [{ recoveryVersion }] = await sell.deals.getBySeller();
-    await sell.deals.updateStatus({...key, status:"DELIVERED", recoveryVersion});
+    await reopen(third, key.dealId, "DISPUTED");
+    await deliver();
     await buy.deals.confirmDelivery(key);
     expect((await contact())?.whatsapp).toBeNull();
     expect(await sellerContact(seller.id, buyer.id, itemId)).toBe("fixture");
@@ -819,7 +845,7 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
   });
 
   it("never records a failed reveal or accepts a locked PIN", async () => {
-    const { buy, sell, key, dealId, deliver, deal } = await fixture();
+    const { buy, sell, third, key, dealId, deliver, deal } = await fixture();
     await deliver();
     await buy.deals.confirmDelivery(key);
     const original = (await deal()).pinEncrypted;
@@ -855,7 +881,7 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
   });
 
   it.each(["DISPUTED", "NEEDS_ATTENTION"] as const)("freezes payment in %s until a new handoff", async status => {
-    const { buy, sell, key, dealId, deliver, deal } = await fixture();
+    const { buy, sell, third, key, dealId, deliver, deal } = await fixture();
     await deliver();
     await buy.deals.confirmDelivery(key);
     const previous = await buy.deals.getMyDealPin(key);
@@ -877,8 +903,8 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     expect((await buy.deals.getByBuyer())[0].upiQrCode).toBeNull();
     await expect(buy.deals.confirmDelivery(key)).rejects.toThrow();
     await expect(deliver()).rejects.toThrow();
-    const [{recoveryVersion}] = await sell.deals.getBySeller();
-    await sell.deals.updateStatus({...key, status:"DELIVERED", recoveryVersion});
+    await reopen(third, dealId, status);
+    await deliver();
     expect(await deal()).toMatchObject({ buyerConfirmed: 0, upiQrCode: null });
     await expect(buy.deals.getMyDealPin(key)).rejects.toThrow();
     await expect(buy.deals.markPaid(key)).rejects.toThrow();

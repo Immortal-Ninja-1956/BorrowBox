@@ -668,8 +668,8 @@ export default function AdminDashboard() {
 function Disputes() {
   const queue = trpc.admin.frozenDeals.useQuery();
   const utils = trpc.useUtils();
-  const cancel = trpc.admin.resolveByCancellation.useMutation({
-    onSuccess: () => { toast.success("Cancellation recorded"); utils.admin.getAuditLogs.invalidate(); },
+  const resolve = trpc.admin.resolveFrozenDeal.useMutation({
+    onSuccess: () => { toast.success("Decision recorded"); utils.admin.getAuditLogs.invalidate(); },
     onError: error => toast.error(error.message),
     onSettled: () => { void queue.refetch(); },
   });
@@ -682,12 +682,13 @@ function Disputes() {
         <p>Deal #{row.id} · Item #{row.itemId} · {row.status} · Disputes {row.disputes}</p>
         <p>{row.evidenceAt ? "Buyer reference submitted " + new Date(row.evidenceAt).toLocaleString() : "No buyer reference recorded"}</p>
         <p className="text-sm text-muted-foreground">Cancellation retains evidence. BorrowBox cannot reverse payments.</p>
-        <Button variant="destructive" disabled={cancel.isPending} onClick={() => {
-          const reason = prompt("Cancel this deal? Enter an audit reason without payment details.")?.trim();
+        {(["REOPEN","CANCEL"] as const).map(decision =>
+        <Button key={decision} className="mr-2" variant={decision === "CANCEL" ? "destructive" : "outline"} disabled={resolve.isPending} onClick={() => {
+          const reason = prompt(`${decision} deal #${row.id}? Enter an audit reason without payment details.`)?.trim();
           if (reason && (row.status === "DISPUTED" || row.status === "NEEDS_ATTENTION")) {
-            cancel.mutate({dealId:row.id, status:row.status, version:row.version, reason});
+            resolve.mutate({decision,dealId:row.id, status:row.status, version:row.version, reason});
           }
-        }}>Cancel after review</Button>
+        }}>{decision === "CANCEL" ? "Cancel after review" : "Reopen for handover"}</Button>)}
       </div>)}
     </CardContent>
   </Card>;

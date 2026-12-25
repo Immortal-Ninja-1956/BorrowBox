@@ -435,7 +435,7 @@ export default function BuyerConfirmation() {
           </div>
         ) : isDealFrozen(deal.status) || raiseDisputeMutation.isPending ? (
           <div className="space-y-6">
-            <p>Once the seller marks the item delivered again, confirm receipt to resume payment.</p>
+            <p>An independent administrator must reopen this deal. Confirm receipt again after a new handover.</p>
             {/* Dispute UTR Submission */}
             {isDisputed && !deal.utr && (
               <div className="bg-red-50 border border-red-200 rounded-xl p-4 sm:p-6 mt-4">

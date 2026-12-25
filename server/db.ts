@@ -359,7 +359,9 @@ async function expireInTransaction(db: Transaction) {
   const openCutoff = new Date(now.getTime() - 72 * 60 * 60 * 1000);
   const pickupCutoff = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
   const expired = or(
-    and(eq(deals.status, "OPEN"), lt(deals.createdAt, openCutoff)),
+    and(eq(deals.status, "OPEN"), lt(deals.createdAt, openCutoff),
+      sql`NOT EXISTS (SELECT 1 FROM deal_events e WHERE e."dealId"=${deals.id}
+        AND e."toStatus"='OPEN' AND e.timestamp >= ${openCutoff.toISOString()}::timestamp)`),
     and(inArray(deals.status, ["Contacted", "Shipped"]), lt(deals.updatedAt, pickupCutoff)),
   );
   const candidates = await db.select({ id: deals.id }).from(deals).where(expired).orderBy(deals.itemId, deals.id);
@@ -729,13 +731,11 @@ export async function confirmDeliveryAtomically(
 }
 
 export async function advanceDealStatusAtomically(
-  dealId: number, expected: Status, status: "OPEN" | "Shipped" | "DELIVERED", actorId: number, recoveryVersion?: string,
+  dealId: number, expected: Status, status: "OPEN" | "Shipped" | "DELIVERED", actorId: number,
 ) {
   await withLockedDeal(dealId, async (tx, deal, item) => {
     if (actorId !== deal.sellerId) throw new PublicError({ code: "FORBIDDEN" });
-    if (isDealFrozen(deal.status) ? recoveryVersion !== deal.updatedAt.toISOString() : recoveryVersion !== undefined) {
-      conflict("Review the current dispute before resuming handover.");
-    }
+    if (isDealFrozen(deal.status)) conflict("An independent administrator must reopen this deal.");
     if (deal.status !== expected || item.status === "SOLD" || item.deletedAt) {
       conflict("The listing or deal has changed. Refresh before continuing.");
     }
@@ -745,7 +745,7 @@ export async function advanceDealStatusAtomically(
     if (others.some(d => ["Shipped", "DELIVERED", "CONFIRMED", "PAID"].includes(d.status))) {
       conflict("Another active deal is already in progress for this item.");
     }
-    await transition(tx, deal, status, actorId, recoveryVersion ? "Seller resumed handover after review" : `Advanced status to ${status}`);
+    await transition(tx, deal, status, actorId, `Advanced status to ${status}`);
     await tx.update(items).set({ status }).where(eq(items.id, item.id));
     if (deal.buyerConfirmed || deal.upiQrCode) {
       await tx.update(deals).set({ buyerConfirmed: 0, upiQrCode: null }).where(eq(deals.id, dealId));
@@ -772,10 +772,10 @@ export async function cancelDealAtomically(
   });
 }
 
-export function cancelDealAsAdmin(dealId: number, adminId: number, review?: {
-  status: "DISPUTED" | "NEEDS_ATTENTION"; version: string; reason: string;
+export function manageDealAsAdmin(dealId: number, adminId: number, review?: {
+  status: "DISPUTED" | "NEEDS_ATTENTION"; version: string; reason: string; decision: "CANCEL" | "REOPEN";
 }) {
-  return audited({ adminId, action: "CANCEL_DEAL", targetId: dealId, details: review?.reason ?? "Cancelled by administrator" },
+  return audited({ adminId, action: review?.decision === "REOPEN" ? "REOPEN_DEAL" : "CANCEL_DEAL", targetId: dealId, details: review?.reason ?? "Cancelled by administrator" },
     tx => lockedDeal(tx, dealId, async (tx, deal, item) => {
       if (deal.sellerId === adminId || deal.buyerId === adminId) throw new PublicError({ code: "FORBIDDEN" });
       if (review || isDealFrozen(deal.status)) {
@@ -783,7 +783,22 @@ export function cancelDealAsAdmin(dealId: number, adminId: number, review?: {
           conflict("Review the latest evidence before resolving this deal.");
         }
       }
-      await cancelAndReconcile(tx, deal, item, adminId, "Cancelled by administrator");
+      if (review?.decision !== "REOPEN") {
+        return cancelAndReconcile(tx, deal, item, adminId, "Cancelled by administrator");
+      }
+      const [blocking] = await tx.select({id:deals.id}).from(deals).where(and(
+        eq(deals.itemId,item.id), ne(deals.id,deal.id),
+        inArray(deals.status,["Shipped","DELIVERED","CONFIRMED","PAID","DISPUTED","NEEDS_ATTENTION"])
+      )).limit(1);
+      if (blocking || item.deletedAt || item.status === "SOLD") conflict("Listing is unavailable.");
+      const pin = await generatePin();
+      if (deal.pinHash && await verifyPin(pin.plain, deal.pinHash)) conflict("Retry PIN replacement.");
+      await transition(tx, deal, "OPEN", adminId, "Reopened after administrator review");
+      await tx.update(deals).set({
+        buyerConfirmed: 0, upiQrCode: null, pinHash: pin.hash, pinEncrypted: pin.encrypted,
+        pinViewedAt: null, pinAttempts: 0, pinLockedAt: null,
+      }).where(eq(deals.id, deal.id));
+      await tx.update(items).set({status:"OPEN"}).where(eq(items.id,item.id));
     }));
 }
 

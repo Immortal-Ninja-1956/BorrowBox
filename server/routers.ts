@@ -27,7 +27,7 @@ import {
   getDealsByItemId,
   getDealsBySellerId,
   getDealsByBuyerId,
-  cancelDealAsAdmin,
+  manageDealAsAdmin,
   getFrozenDeals,
   updateUserResetToken,
   getUserByResetToken,
@@ -567,7 +567,6 @@ export const appRouter = router({
         z.object({
           dealId: recordId,
           status: z.enum(["OPEN", "Shipped", "DELIVERED"]),
-          recoveryVersion: z.string().datetime().optional(),
         })
       )
       .mutation(async ({ ctx, input }) => {
@@ -578,7 +577,7 @@ export const appRouter = router({
           throw new PublicError({ code: "FORBIDDEN" });
         }
 
-        await advanceDealStatusAtomically(input.dealId, deal.status, input.status, ctx.user.id, input.recoveryVersion);
+        await advanceDealStatusAtomically(input.dealId, deal.status, input.status, ctx.user.id);
 
         // Notify buyer
         if (deal.buyerId) {
@@ -929,17 +928,17 @@ export const appRouter = router({
         return { success: true };
       }),
     frozenDeals: adminProcedure.query(({ctx}) => getFrozenDeals(ctx.user.id)),
-    resolveByCancellation: adminProcedure
+    resolveFrozenDeal: adminProcedure
       .input(z.object({dealId:recordId,status:z.enum(["DISPUTED","NEEDS_ATTENTION"]),
-        version:z.string().datetime(), reason:z.string().trim().min(1).max(500)}))
+        decision:z.enum(["REOPEN","CANCEL"]), version:z.string().datetime(), reason:z.string().trim().min(1).max(500)}))
       .mutation(async ({ctx,input}) => {
-        await cancelDealAsAdmin(input.dealId, ctx.user.id, input);
+        await manageDealAsAdmin(input.dealId, ctx.user.id, input);
         return { success: true };
       }),
     deleteDeal: adminProcedure
       .input(z.object({ dealId: recordId }))
       .mutation(async ({ ctx, input }) => {
-        await cancelDealAsAdmin(input.dealId, ctx.user.id);
+        await manageDealAsAdmin(input.dealId, ctx.user.id);
         return { success: true };
       }),
     getReports: adminProcedure
