@@ -1,0 +1,66 @@
+name: Verify BorrowBox
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      VITE_SUPABASE_URL: https://fixture.invalid
+      VITE_SUPABASE_ANON_KEY: test-only
+      FRONTEND_URL: https://borrowbox.invalid
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.10
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check --incremental false
+      - name: Check known advisories
+        run: |
+          pnpm audit --prod
+          pnpm audit
+      - name: Start disposable PostgreSQL with a localhost certificate
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          export PATH="$(pg_config --bindir):$PATH"
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
+          umask 077
+          printf '%s' "$password" > pg-password
+          initdb -D pgdata --locale=C -E UTF8 -U postgres --auth=scram-sha-256 --pwfile=pg-password
+          openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj /CN=localhost \
+            -addext subjectAltName=DNS:localhost -keyout pgdata/server.key -out pgdata/server.crt
+          pg_ctl -D pgdata -l pg.log -o "-p 58466 -h 127.0.0.1 -k $RUNNER_TEMP -c ssl=on" -w start
+          echo "BORROWBOX_TEST_URL=postgresql://postgres:$password@127.0.0.1:58466/postgres" >> "$GITHUB_ENV"
+          echo "BORROWBOX_TEST_CA=$RUNNER_TEMP/pgdata/server.crt" >> "$GITHUB_ENV"
+          echo "NODE_OPTIONS=--dns-result-order=ipv4first" >> "$GITHUB_ENV"
+      - name: Run full regression including migrations and TLS
+        run: pnpm exec vitest run --reporter=default --reporter=json --outputFile.json=results.json
+      - run: pnpm build
+      - name: Smoke test a detached production install
+        run: |
+          set -euo pipefail
+          release="$RUNNER_TEMP/release"
+          mkdir "$release"
+          cp -r dist patches package.json pnpm-lock.yaml .npmrc "$release/"
+          pnpm --dir "$release" install --prod --frozen-lockfile
+          node scripts/verify-release.mjs "$release"
+      - name: Stop PostgreSQL
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/pgdata/postmaster.pid"; then
+            "$(pg_config --bindir)/pg_ctl" -D "$RUNNER_TEMP/pgdata" -m fast -w stop
+          fi

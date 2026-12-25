@@ -120,13 +120,13 @@ The service preserves published photos, pending reviews and retained transaction
 | Command | Purpose |
 | --- | --- |
 | `pnpm check` | Run TypeScript without emitting files. |
-| `pnpm test` | Run Vitest. The [logout suite](server/auth.logout.test.ts) writes a short-lived token revocation record, so use a test database. |
+| `pnpm test` | Run Vitest. Integration tests create their own disposable databases. |
 | `pnpm exec vitest run server/marketplace.test.ts server/ui.test.ts` | Check filter parsing, API forwarding, and rendered accessibility attributes. |
 | `pnpm build` | Build the browser assets in `dist/public` and the Node entry point in `dist/index.js`. |
 | `pnpm start` | Serve the built application in production mode. Requires `FRONTEND_URL`. |
 | `pnpm format` | Format the repository with Prettier. This rewrites files. |
 
-The [deal](server/deals.integration.test.ts) and [account](server/accounts.integration.test.ts) integration suites run only when `BORROWBOX_TEST_URL` is set to a disposable local PostgreSQL cluster in the form `postgresql://USER:PASSWORD@127.0.0.1:PORT/postgres`. Use a role that can create databases. Each suite creates randomly named databases, runs real migrations and tRPC procedures with synthetic users, then drops its databases. Run `pnpm exec vitest run server/accounts.integration.test.ts server/deals.integration.test.ts server/deals.ui.test.ts server/state_machine.test.ts server/deals.pin.test.ts` from the repository root. Check that the integration suite ran. To include TLS verification, enable TLS on that cluster with a trusted test certificate for DNS `localhost` only and set `BORROWBOX_TEST_CA` to the test CA PEM path. Leave `DATABASE_CA_FILE` unset for plaintext fixture URLs. For the full suite, also point `DATABASE_URL` at a separate migrated test database for the logout tests.
+The [deal](server/deals.integration.test.ts) and [account](server/accounts.integration.test.ts) integration suites run only when `BORROWBOX_TEST_URL` is set to a disposable local PostgreSQL cluster in the form `postgresql://USER:PASSWORD@127.0.0.1:PORT/postgres`. Use a role that can create databases. Each suite creates randomly named databases, runs real migrations and tRPC procedures with synthetic users, then drops its databases. Run `pnpm exec vitest run server/accounts.integration.test.ts server/deals.integration.test.ts server/deals.ui.test.ts server/state_machine.test.ts server/deals.pin.test.ts` from the repository root. Check that the integration suite ran. To include TLS verification, enable TLS on that cluster with a trusted test certificate for DNS `localhost` only and set `BORROWBOX_TEST_CA` to the test CA PEM path. Leave `DATABASE_CA_FILE` unset for plaintext fixture URLs. The test configuration clears the application database URL. Token revocation runs inside the isolated account suite.
 
 For a change to browsing, test a narrow screen, keyboard navigation, both themes, and listings with missing photos. Check an empty result separately from a failed request. For a deal change, test both participants in separate sessions.
 

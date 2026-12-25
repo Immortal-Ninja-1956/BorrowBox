@@ -5,7 +5,7 @@ import type { TrpcContext } from "./_core/context";
 vi.mock("./db", () => ({ getDb: vi.fn() }));
 import { describe, it, expect, vi } from "vitest";
 
-describe("Rate Limiting & Dispute Cap Unit Tests", () => {
+describe("Rate limiting", () => {
   it("stops repeated authentication failures before the verifier, excluding successful requests", async () => {
     const app = express();
     let calls = 0;
@@ -43,18 +43,5 @@ describe("Rate Limiting & Dispute Cap Unit Tests", () => {
     const queries = JSON.stringify(execute.mock.calls);
     expect(queries).toContain("user.getPublicProfileById:network:");
     expect(queries).not.toMatch(/fake|192\.0\.2\.100/);
-  });
-
-  it("enforces hard cap of 3 disputes per deal", () => {
-    const checkDisputeCap = (disputeCount: number) => {
-      if (disputeCount >= 3) {
-        throw new Error("Dispute limit reached for this deal (maximum 3 disputes allowed). Please contact support for manual resolution.");
-      }
-    };
-
-    expect(() => checkDisputeCap(0)).not.toThrow();
-    expect(() => checkDisputeCap(1)).not.toThrow();
-    expect(() => checkDisputeCap(2)).not.toThrow();
-    expect(() => checkDisputeCap(3)).toThrow("Dispute limit reached for this deal");
   });
 });

@@ -595,6 +595,9 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     }
   });
 
+  // Load the Vision SDK outside the assertion deadline and file/network spies.
+  beforeAll(async () => { await import("./vision"); }, 30000);
+
   it("rejects unknown photo references before moderation or recording review", async () => {
     const { sell, buy, itemId, buyer, seller } = await fixture();
     const vision = vi.spyOn(await import("./vision"), "checkImageSafety").mockResolvedValue({ safe: true });
@@ -772,6 +775,32 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
       vision.mockRestore();
     }
   }, 15000);
+
+  it("keeps ordered indexes for the production history queries", async () => {
+    const rows = await sql`SELECT indexname, indexdef FROM pg_indexes WHERE schemaname='public'`;
+    for (const [name, table, field] of [
+      ["chat_history", "messages", "dealId"],
+      ["inventory_history", "items", "sellerId"],
+      ["sale_history", "deals", "sellerId"],
+      ["purchase_history", "deals", "buyerId"],
+      ["recipient_history", "reviews", "revieweeId"],
+    ]) {
+      expect(rows.find(row => row.indexname === name)?.indexdef)
+        .toContain(`ON public.${table} USING btree ("${field}", "createdAt", id)`);
+    }
+  });
+
+  it("returns the correct seller for each listing in a multi-seller page", async () => {
+    const f = await fixture();
+    const search = "catalog" + randomBytes(6).toString("hex");
+    const first = await f.sell.items.create({ title: search, amount: "10" });
+    const second = await f.buy.items.create({ title: search, amount: "20" });
+    const feed = await f.third.items.getAll({ search });
+    expect(feed.items).toMatchObject([
+      { id: second.itemId, sellerId: f.buyer.id, sellerName: "Buyer" },
+      { id: first.itemId, sellerId: f.seller.id, sellerName: "Seller" },
+    ]);
+  });
 
   it("migrates a fresh database and can re-run migrations", async () => {
     await migrate(drizzle(sql), migrations);
@@ -1069,7 +1098,7 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
   });
 
   it("never records a failed reveal or accepts a locked PIN", async () => {
-    const { buy, sell, third, key, dealId, deliver, deal } = await fixture();
+    const { buy, sell, key, dealId, deliver, deal } = await fixture();
     await deliver();
     await buy.deals.confirmDelivery(key);
     const original = (await deal()).pinEncrypted;

@@ -12,7 +12,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { createContext } from "./_core/context";
 import { hashToken } from "./_core/auth";
 import { appRouter } from "./routers";
-import { closeDbConnection, createDeal, createItem, revokeToken, updateUserProfile, updateUserBanStatus as ban } from "./db";
+import { isTokenRevoked, closeDbConnection, createDeal, createItem, revokeToken, updateUserProfile, updateUserBanStatus as ban } from "./db";
 import { reservation } from "./accounts";
 
 const { getUser } = vi.hoisted(() => ({ getUser: vi.fn() }));
@@ -370,6 +370,15 @@ describe.skipIf(!url)("PostgreSQL authentication and account lifecycle", () => {
     } finally {
       server.close();
     }
+  });
+
+  it("persists token revocations only for the revoked token", async () => {
+    const hash = hashToken(randomUUID());
+    expect(await isTokenRevoked(hash)).toBe(false);
+    await revokeToken(hash, new Date(Date.now() + 60000));
+    await closeDbConnection();
+    expect(await isTokenRevoked(hash)).toBe(true);
+    expect(await isTokenRevoked(hashToken(randomUUID()))).toBe(false);
   });
 
   it("serializes simultaneous first logins and never accepts metadata privileges", async () => {

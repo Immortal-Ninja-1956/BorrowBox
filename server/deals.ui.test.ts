@@ -59,6 +59,10 @@ describe("Deal handoff screens", () => {
         deal: { ...deal, paymentNote: "BBX-1-123abc" }, statusFlow, statusLabels, onStatusUpdate: vi.fn(), onCancel: vi.fn(), isUpdating: false,
       }),
     }));
+    if (ready) {
+      expect(seller).toContain('aria-label="6-digit security verification PIN"');
+      expect(seller).toContain("3 of 3 remaining");
+    }
     expect(seller.includes("BBX-1-123abc")).toBe(ready);
     expect(seller.includes("Complete the Deal (Secure Handshake)")).toBe(ready);
   });

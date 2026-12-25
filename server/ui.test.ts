@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import React, { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Router } from "wouter";
+import ForgotPassword from "@/pages/ForgotPassword";
 import Home from "@/pages/Home";
 import { StarRating } from "@/components/ui/star-rating";
 import { OfflineBanner } from "@/components/OfflineBanner";
@@ -15,7 +16,7 @@ vi.mock("@/lib/supabase", () => ({ supabase: {} }));
 afterEach(() => vi.unstubAllGlobals());
 
 function renderPage(page: React.ReactElement) {
-  return renderToStaticMarkup(createElement(Router, { ssrPath: "/" }, page));
+  return renderToStaticMarkup(createElement(Router, { ssrPath: "/", children: page }));
 }
 
 describe("BorrowBox guest interface", () => {
@@ -45,6 +46,13 @@ describe("BorrowBox guest interface", () => {
       }
       expect(html).toContain(register ? "new-password" : "current-password");
     }
+  });
+
+  it("renders the recovery request with a labelled email field", () => {
+    const html = renderPage(createElement(ForgotPassword));
+    expect(html).toContain('for="email"');
+    expect(html).toContain('type="email"');
+    expect(html).toContain("Send reset link");
   });
 
   it("announces lost connectivity", () => {
