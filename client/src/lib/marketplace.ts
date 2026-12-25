@@ -1,11 +1,5 @@
-export const categories = [
-  "Books",
-  "Electronics",
-  "Furniture",
-  "Clothing",
-  "Sports",
-  "Other",
-];
+import { categoryTiles } from "./categories";
+export const categories = categoryTiles.map(([name]) => name);
 import { conditions } from "@shared/validation";
 export { conditions };
 export const sorts = {

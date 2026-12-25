@@ -10,34 +10,13 @@ import {
   X,
   ImagePlus,
   Loader2,
-  BookOpen,
-  Laptop,
-  Sofa,
-  Shirt,
-  Trophy,
-  Package,
   ChevronRight,
   ChevronLeft,
 } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
 import { Link } from "wouter";
 
-const categoryMetadata = [
-  { name: "Books", icon: BookOpen, desc: "Textbooks, novels, notes" },
-  { name: "Electronics", icon: Laptop, desc: "Gadgets, accessories, chargers" },
-  { name: "Furniture", icon: Sofa, desc: "Chairs, study tables, lamps" },
-  { name: "Clothing", icon: Shirt, desc: "Lab coats, jerseys, casuals" },
-  { name: "Sports", icon: Trophy, desc: "Rackets, balls, gym gear" },
-  { name: "Other", icon: Package, desc: "Miscellaneous campus items" },
-];
-
-const conditionMetadata = [
-  { name: "New", desc: "Unused in original packaging" },
-  { name: "Like New", desc: "Excellent condition, barely used" },
-  { name: "Good", desc: "Fully functional, minor wear & tear" },
-  { name: "Fair", desc: "Visible wear, still works" },
-  { name: "Poor", desc: "Heavy wear or repairs needed" },
-] as const;
+import { categoryMetadata, conditionMetadata } from "@/lib/listingMetadata";
 
 // Moderation runs on submission so flagged proposals reach the review queue.
 export interface ItemFormData {

@@ -1,3 +1,4 @@
+import { QueryFailure } from "@/components/QueryFailure";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { useLocation, useParams } from "wouter";
@@ -87,19 +88,21 @@ export default function BuyerConfirmation() {
   const { isAuthenticated, user, loading: authLoading } = useAuth();
   const [, setLocation] = useLocation();
   const { dealId } = useParams<{ dealId: string }>();
-  const dealIdNum = parseInt(dealId || "0");
+  const dealIdNum = Number(dealId || "0");
 
   const [utr, setUtr] = useState("");
 
   const {
-    data: deal,
+    data: deal, error,
     isLoading,
     refetch: refetchDeal,
   } = trpc.deals.getById.useQuery(
     { id: dealIdNum },
     {
+      enabled: isAuthenticated && dealIdNum > 0,
       staleTime: 0,
       refetchInterval: query => {
+        if (query.state.error) return false;
         const currentDeal = query.state?.data;
         if (currentDeal && ["PAID", "CANCELLED"].includes(currentDeal.status)) {
           return false;
@@ -125,7 +128,6 @@ export default function BuyerConfirmation() {
   const confirmDeliveryMutation = trpc.deals.confirmDelivery.useMutation({
     onSuccess: () => {
       toast.success("Delivery confirmed!");
-      refetchDeal();
     },
     onError: error => {
       toast.error("Failed to confirm delivery: " + error.message);
@@ -134,8 +136,7 @@ export default function BuyerConfirmation() {
 
   const raiseDisputeMutation = trpc.deals.raiseDispute.useMutation({
     onSuccess: async () => {
-      toast.success("Dispute raised. The PIN has been regenerated.");
-      await refetchDeal();
+      toast.success("Deal frozen for independent review. The previous PIN is invalid.");
     },
     onError: error => {
       toast.error("Failed to raise dispute: " + error.message);
@@ -145,7 +146,6 @@ export default function BuyerConfirmation() {
   const submitUtrMutation = trpc.deals.submitUtr.useMutation({
     onSuccess: () => {
       toast.success("UTR submitted successfully. Thank you!");
-      refetchDeal();
     },
     onError: error => {
       toast.error("Failed to submit UTR: " + error.message);
@@ -176,6 +176,10 @@ export default function BuyerConfirmation() {
     );
   }
 
+  if (!isAuthenticated) return <div className="container py-12">
+    <p>Sign in to view this deal.</p><Button onClick={() => setLocation("/login")}>Sign in</Button>
+  </div>;
+  if (error) return <QueryFailure error={error} subject="Deal" retry={refetchDeal} />;
   if (!deal) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background">

@@ -8,19 +8,15 @@ import { toast } from "sonner";
 export default function BuyerDeals({
   paging,
   buyerDeals,
-  refetchBuyerDeals,
   openReviewDealId,
   setOpenReviewDealId,
 }: {
   paging: DealPages;
   buyerDeals: any[];
-  refetchBuyerDeals: () => void;
   openReviewDealId: number | null;
   setOpenReviewDealId: (id: number | null) => void;
 }) {
   const [, setLocation] = useLocation();
-
-
 
   const cancelDealMutation = trpc.deals.cancel.useMutation({
     onSuccess: () => {
@@ -28,9 +24,6 @@ export default function BuyerDeals({
     },
     onError: error => {
       toast.error("Failed to cancel deal: " + error.message);
-    },
-    onSettled: () => {
-      refetchBuyerDeals();
     },
   });
 
@@ -88,7 +81,11 @@ export default function BuyerDeals({
               />
             ))}
           </div>
-          <Pager label="Completed BuyerDeals" info={paging.past} change={paging.changePast} />
+          <Pager
+            label="Completed BuyerDeals"
+            info={paging.past}
+            change={paging.changePast}
+          />
         </details>
       )}
     </div>

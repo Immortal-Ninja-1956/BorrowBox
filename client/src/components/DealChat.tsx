@@ -31,10 +31,19 @@ export function DealChat({
   const [history, setHistory] = useState<number[]>([]);
   const before = history.at(-1);
   const utils = trpc.useUtils();
-  const { data: messages, isLoading, isError, refetch } =
-    trpc.messages.getByDealId.useQuery({ dealId, before }, {
-      staleTime: 0, gcTime: 60000, refetchOnMount: "always",
-    });
+  const {
+    data: messages,
+    isLoading,
+    isError,
+    refetch,
+  } = trpc.messages.getByDealId.useQuery(
+    { dealId, before },
+    {
+      staleTime: 0,
+      gcTime: 60000,
+      refetchOnMount: "always",
+    }
+  );
   const [pollFailed, setPollFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const updates = useRef(0);
@@ -49,29 +58,47 @@ export function DealChat({
     let timer: ReturnType<typeof setTimeout>;
     const after = messages.at(-1)?.id;
     async function poll() {
+      if (document.hidden) {
+        schedule();
+        return;
+      }
       try {
-        const batch = await utils.messages.getByDealId.fetch({ dealId, after }, {
-          staleTime: 0, gcTime: 60000,
-        });
+        const batch = await utils.messages.getByDealId.fetch(
+          { dealId, after },
+          {
+            staleTime: 0,
+            gcTime: 60000,
+          }
+        );
         if (disposed) return;
         setPollFailed(false);
         updates.current++;
         if (batch.length) {
-          utils.messages.getByDealId.setData({ dealId, before: undefined }, old => {
-            if (old?.at(-1)?.id !== after) return old;
-            return [...(old ?? []), ...batch].slice(-100);
-          });
-        } else schedule();
+          utils.messages.getByDealId.setData(
+            { dealId, before: undefined },
+            old => {
+              if (old?.at(-1)?.id !== after) return old;
+              return [...(old ?? []), ...batch].slice(-100);
+            }
+          );
+        }
+        schedule();
       } catch {
         if (!disposed) setPollFailed(true);
       }
     }
     function schedule() {
-      timer = setTimeout(poll, updates.current < 5 ? 5000 : updates.current < 12 ? 10000 : 30000);
+      timer = setTimeout(
+        poll,
+        updates.current < 5 ? 5000 : updates.current < 12 ? 10000 : 30000
+      );
     }
     if (retry && pollFailed) void poll();
     else schedule();
-    return () => { disposed = true; clearTimeout(timer); };
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+    };
   }, [messages, before, dealId, isTerminal, isError, retry, utils]);
 
   const sendMessage = trpc.messages.send.useMutation({
@@ -79,7 +106,10 @@ export function DealChat({
       setText(draft => (draft.trim() === sent.text ? "" : draft));
       followLatest.current = true;
       setHistory([]);
-      void utils.messages.getByDealId.invalidate({ dealId }, { refetchType: "active" });
+      void utils.messages.getByDealId.invalidate(
+        { dealId },
+        { refetchType: "active" }
+      );
     },
   });
 
@@ -108,19 +138,47 @@ export function DealChat({
         line.
       </DialogDescription>
       <div className="flex flex-wrap justify-center">
-        {messages && messages.length >= 50 && <Button variant="link" onClick={() => {
-          followLatest.current = false;
-          setHistory(stack => [...stack, messages[0].id]);
-        }}>Older messages</Button>}
-        {history.length > 1 && <Button variant="link" onClick={() => setHistory(stack => stack.slice(0,-1))}>
-          Newer messages
-        </Button>}
-        {before && <Button variant="link" onClick={() => {
-          followLatest.current = true;
-          setHistory([]);
-        }}>Latest messages</Button>}
-        {((pollFailed && !before) || (isError && messages)) && <Button variant="link"
-          onClick={() => { if (isError) void refetch(); else setRetry(n => n+1); }}>Updates paused. Retry</Button>}
+        {messages && messages.length >= 50 && (
+          <Button
+            variant="link"
+            onClick={() => {
+              followLatest.current = false;
+              setHistory(stack => [...stack, messages[0].id]);
+            }}
+          >
+            Older messages
+          </Button>
+        )}
+        {history.length > 1 && (
+          <Button
+            variant="link"
+            onClick={() => setHistory(stack => stack.slice(0, -1))}
+          >
+            Newer messages
+          </Button>
+        )}
+        {before && (
+          <Button
+            variant="link"
+            onClick={() => {
+              followLatest.current = true;
+              setHistory([]);
+            }}
+          >
+            Latest messages
+          </Button>
+        )}
+        {((pollFailed && !before) || (isError && messages)) && (
+          <Button
+            variant="link"
+            onClick={() => {
+              if (isError) void refetch();
+              else setRetry(n => n + 1);
+            }}
+          >
+            Updates paused. Retry
+          </Button>
+        )}
       </div>
       <div
         role="log"

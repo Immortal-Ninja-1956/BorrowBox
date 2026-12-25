@@ -14,17 +14,47 @@ export function useClamp(state: ReturnType<typeof usePage>, result?: Paging) {
   }, [result?.page, setPage, state.page]);
 }
 
-export function Pager({ label, info, change }: {
-  label: string; info: Paging; change: (page: number) => void;
+export function Pager({
+  label,
+  info,
+  change,
+}: {
+  label: string;
+  info: Paging;
+  change: (page: number) => void;
 }) {
   if (info.pages < 2) return null;
-  return <nav aria-label={label} className="flex flex-wrap items-center justify-center gap-2 mt-6">
-    <Button variant="outline" size="sm" disabled={info.page <= 1} onClick={() => change(info.page - 1)}>Previous</Button>
-    <span role="status" className="text-sm text-muted-foreground">Page {info.page} of {info.pages}</span>
-    <Button variant="outline" size="sm" disabled={info.page >= info.pages} onClick={() => change(info.page + 1)}>Next</Button>
-  </nav>;
+  return (
+    <nav
+      aria-label={label}
+      className="flex flex-wrap items-center justify-center gap-2 mt-6"
+    >
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={info.page <= 1}
+        onClick={() => change(info.page - 1)}
+      >
+        Previous
+      </Button>
+      <span role="status" className="text-sm text-muted-foreground">
+        Page {info.page} of {info.pages}
+      </span>
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={info.page >= info.pages}
+        onClick={() => change(info.page + 1)}
+      >
+        Next
+      </Button>
+    </nav>
+  );
 }
 
 export type DealPages = {
-  current: Paging; past: Paging; change: (page: number) => void; changePast: (page: number) => void;
+  current: Paging;
+  past: Paging;
+  change: (page: number) => void;
+  changePast: (page: number) => void;
 };

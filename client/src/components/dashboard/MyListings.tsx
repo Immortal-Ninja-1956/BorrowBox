@@ -4,7 +4,7 @@ import { Edit2, Trash2 } from "lucide-react";
 import { useLocation } from "wouter";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
-import { getCategoryMeta } from "./Shared";
+import { getCategoryMeta } from "@/lib/listingMetadata";
 import {
   AlertDialog,
   AlertDialogTrigger,
@@ -20,18 +20,15 @@ import {
 export default function MyListings({
   info, change,
   sellerItems,
-  refetchItems,
 }: {
   info: Paging; change: (page: number) => void;
   sellerItems: any[];
-  refetchItems: () => void;
 }) {
   const [, setLocation] = useLocation();
 
   const deleteItemMutation = trpc.items.delete.useMutation({
     onSuccess: () => {
       toast.success("Item deleted.");
-      refetchItems();
     },
     onError: error => {
       toast.error("Failed to delete item: " + error.message);

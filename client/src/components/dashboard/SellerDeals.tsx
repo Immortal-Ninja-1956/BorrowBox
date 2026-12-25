@@ -9,22 +9,16 @@ export default function SellerDeals({
   paging,
   deals,
   sellerItems,
-  refetchDeals,
-  refetchItems,
   openReviewDealId,
   setOpenReviewDealId,
 }: {
   paging: DealPages;
   deals: any[];
   sellerItems: any[];
-  refetchDeals: () => void;
-  refetchItems: () => void;
   openReviewDealId: number | null;
   setOpenReviewDealId: (id: number | null) => void;
 }) {
   const [, setLocation] = useLocation();
-
-
 
   const updateStatusMutation = trpc.deals.updateStatus.useMutation({
     onSuccess: () => {
@@ -32,9 +26,6 @@ export default function SellerDeals({
     },
     onError: error => {
       toast.error("Failed to update status: " + error.message);
-    },
-    onSettled: () => {
-      refetchDeals();
     },
   });
 
@@ -44,10 +35,6 @@ export default function SellerDeals({
     },
     onError: error => {
       toast.error("Failed to cancel deal: " + error.message);
-    },
-    onSettled: () => {
-      refetchDeals();
-      refetchItems();
     },
   });
 
@@ -127,7 +114,11 @@ export default function SellerDeals({
               />
             ))}
           </div>
-          <Pager label="Completed SellerDeals" info={paging.past} change={paging.changePast} />
+          <Pager
+            label="Completed SellerDeals"
+            info={paging.past}
+            change={paging.changePast}
+          />
         </details>
       )}
     </div>

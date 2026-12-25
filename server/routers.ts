@@ -1,4 +1,6 @@
-import { dashboardRouter, pageNumber } from "./dashboard";
+import { queues, getAllUsersAdmin, getAllItemReportsAdmin, getAdminActions, getAllItemRejectionsAdmin, getFrozenDeals } from "./adminQueues";
+import { dashboardRouter } from "./dashboard";
+import { pageNumber } from "./pagination";
 import * as view from "./responses";
 import { normalizeDestination, whatsappChallenges } from "./whatsapp";
 import { deleteAccount } from "./accounts";
@@ -29,18 +31,15 @@ import {
   getDealsBySellerId,
   getDealsByBuyerId,
   manageDealAsAdmin,
-  getFrozenDeals,
   createReview,
   getReviewsByDealId,
   getUserTrustScore,
   getUserReviews,
   getMessagesByDealId,
   createMessage,
-  getAllUsersAdmin,
   updateUserBanStatus,
   getPlatformStats,
   createItemReport,
-  getAllItemReportsAdmin,
   updateItemReportStatus,
   revokeSession,
   getDealRawById,
@@ -53,9 +52,7 @@ import {
   confirmDeliveryAtomically,
   advanceDealStatusAtomically,
   removeListingAsAdmin,
-  getAdminActions,
   createItemRejection,
-  getAllItemRejectionsAdmin,
   dismissRejection,
   approveRejectionAndCreateItem,
   getDealEventsByDealId,
@@ -106,10 +103,10 @@ export const appRouter = router({
     updateProfile: protectedProcedure
       .input(
         z.object({
-          upiId: upiId.optional(),
-          upiName: upiName.optional(),
+          upiId: upiId.nullable().optional(),
+          upiName: upiName.nullable().optional(),
           whatsapp: z.string().max(40).optional(),
-        })
+        }).refine(v => (v.upiId === null) === (v.upiName === null) && Object.values(v).some(value => value !== undefined))
       )
       .mutation(async ({ ctx, input }) => {
         // Compatibility for older profile clients. Never accept a verification flag.
@@ -866,6 +863,7 @@ export const appRouter = router({
 
   // Admin management
   admin: router({
+    queues,
     getStats: adminProcedure.query(async () => {
       return await getPlatformStats();
     }),

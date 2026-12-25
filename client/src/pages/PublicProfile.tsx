@@ -1,3 +1,4 @@
+import { QueryFailure } from "@/components/QueryFailure";
 import { Link, useLocation, useParams } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
@@ -6,29 +7,12 @@ import {
   User,
   AlertCircle,
   ShieldCheck,
-  BookOpen,
-  Laptop,
-  Sofa,
-  Shirt,
-  Trophy,
   Package,
 } from "lucide-react";
 import { StarRating } from "@/components/ui/star-rating";
 import { format } from "date-fns";
 
-const categoryMetadata: Record<string, { icon: any }> = {
-  Books: { icon: BookOpen },
-  Electronics: { icon: Laptop },
-  Furniture: { icon: Sofa },
-  Clothing: { icon: Shirt },
-  Sports: { icon: Trophy },
-  Other: { icon: Package },
-};
-
-function getCategoryMeta(category?: string) {
-  const normalized = category || "Other";
-  return categoryMetadata[normalized] || categoryMetadata["Other"];
-}
+import { getCategoryMeta } from "@/lib/listingMetadata";
 
 function ItemCard({ item }: { item: any }) {
   const { icon: CategoryIcon } = getCategoryMeta(item.category);
@@ -101,7 +85,7 @@ export default function PublicProfile() {
   const userId = parseInt(id || "0", 10);
 
   const {
-    data: profile,
+    data: profile, refetch,
     isLoading,
     error,
   } = trpc.user.getPublicProfileById.useQuery(
@@ -146,7 +130,8 @@ export default function PublicProfile() {
     );
   }
 
-  if (error || !profile) {
+  if (error) return <QueryFailure error={error} subject="Profile" retry={refetch} />;
+  if (!profile) {
     return (
       <div className="min-h-[80vh] flex flex-col items-center justify-center bg-background text-center px-4">
         <AlertCircle className="w-16 h-16 text-destructive mb-4 opacity-80" />

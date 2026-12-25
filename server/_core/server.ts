@@ -1,3 +1,4 @@
+import { discovery } from "./discovery";
 import { checkStoredSecrets } from "../pinMaintenance";
 import { cleanPhotos } from "../media";
 import { removePhoto } from "../storage";
@@ -38,9 +39,6 @@ export async function startServer(port: number) {
   server.headersTimeout = 15000;
   server.setTimeout(90000);
   let stopping = false;
-  app.get("/api/live", (_req, res) => {
-    res.set("Cache-Control", "no-store").status(stopping ? 503 : 200).json({ ok: !stopping });
-  });
   await checkStoredSecrets("startup");
 
   // Configure CORS policy
@@ -91,7 +89,10 @@ export async function startServer(port: number) {
   });
   // Only opt into a known, single trusted ingress that replaces forwarding headers.
   if (process.env.TRUST_SINGLE_PROXY === "true") app.set("trust proxy", 1);
-  app.use(["/api", "/uploads", "/sitemap.xml"], transportLimit);
+  app.use(["/api", "/uploads", "/sitemap.xml", "/sitemaps"], transportLimit);
+  app.get("/api/live", (_req, res) => {
+    res.set("Cache-Control", "no-store").status(stopping ? 503 : 200).json({ ok: !stopping });
+  });
   app.get("/api/ready", async (_req, res) => {
     const ok = !stopping && await databaseReady() && !stopping;
     res.status(ok ? 200 : 503).json({ ok });
@@ -106,55 +107,7 @@ export async function startServer(port: number) {
   // Image upload endpoint
   app.use(uploadRouter);
 
-  // Dynamic sitemap endpoint for public marketplace pages & items
-  app.get("/sitemap.xml", async (_req, res) => {
-    try {
-      const db = await getDb();
-      const baseUrl = (process.env.FRONTEND_URL || "http://localhost:3000").replace(/\/$/, "");
-      let itemUrls = "";
-      if (db) {
-        const { items } = await import("../../drizzle/schema");
-        const { eq, and, isNull } = await import("drizzle-orm");
-        const openItems = await db
-          .select({ id: items.id, updatedAt: items.updatedAt })
-          .from(items)
-          .where(and(eq(items.status, "OPEN"), isNull(items.deletedAt)))
-          .limit(1000);
-
-        itemUrls = openItems
-          .map(
-            (item) => `
-  <url>
-    <loc>${baseUrl}/item/${item.id}</loc>
-    <lastmod>${(item.updatedAt || new Date()).toISOString()}</lastmod>
-    <changefreq>daily</changefreq>
-    <priority>0.8</priority>
-  </url>`
-          )
-          .join("");
-      }
-
-      const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url>
-    <loc>${baseUrl}/</loc>
-    <changefreq>daily</changefreq>
-    <priority>1.0</priority>
-  </url>
-  <url>
-    <loc>${baseUrl}/marketplace</loc>
-    <changefreq>hourly</changefreq>
-    <priority>0.9</priority>
-  </url>${itemUrls}
-</urlset>`;
-
-      res.header("Content-Type", "application/xml");
-      res.send(xml);
-    } catch (err) {
-      logFailure("Sitemap");
-      res.status(500).end();
-    }
-  });
+  app.use(discovery(process.env.FRONTEND_URL || "http://localhost:" + port));
 
   app.use(
     "/api/trpc",

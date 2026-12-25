@@ -1,4 +1,5 @@
-import { QueryClient } from "@tanstack/react-query";
+import { refreshViews } from "./refresh";
+import { QueryClient, MutationCache } from "@tanstack/react-query";
 import type { Session } from "@supabase/supabase-js";
 
 type Identity = Pick<Session, "access_token"> & { user: Pick<Session["user"], "id" | "email"> };
@@ -15,7 +16,17 @@ export function browserSessionId(token?: string): string | undefined {
 
 function createScope(generation: number, session: Identity | null) {
   const controller = new AbortController();
-  const queryClient = new QueryClient({
+  const queryClient: QueryClient = new QueryClient({
+    mutationCache: new MutationCache({
+      onSuccess: (_data, _input, _ctx, mutation) =>
+        refreshViews(queryClient, mutation.options.mutationKey),
+      onError: (_error, _input, _ctx, mutation) => {
+        // Conflicts and lost responses can follow a committed change.
+        const key = mutation.options.mutationKey;
+        if (Array.isArray(key?.[0]) && ["deals", "admin", "items"].includes(key[0][0]))
+          return refreshViews(queryClient, key);
+      },
+    }),
     defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false, staleTime: 30_000 } },
   });
   let token = session?.access_token;

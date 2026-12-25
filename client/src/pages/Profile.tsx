@@ -1,3 +1,4 @@
+import { QueryFailure } from "@/components/QueryFailure";
 import { Pager, usePage } from "@/components/Pager";
 import { upiId, upiName } from "@shared/validation";
 import { endSession } from "@/lib/sessionLifecycle";
@@ -17,7 +18,6 @@ import { usePageMetadata } from "@/_core/hooks/usePageMetadata";
 export default function Profile() {
   const { isAuthenticated, user, loading: authLoading } = useAuth();
   const [, setLocation] = useLocation();
-  const utils = trpc.useUtils();
   const scope = sessions.snapshot();
   const [confirmation, setConfirmation] = useState("");
   const deletion = trpc.user.deleteAccount.useMutation({
@@ -34,11 +34,11 @@ export default function Profile() {
   });
 
   // Payment settings are available only through the self profile.
-  const { data: serverProfile, isLoading: profileLoading } =
+  const { data: serverProfile, isLoading: profileLoading, error: profileError, refetch: reload } =
     trpc.user.getProfile.useQuery(undefined, { enabled: isAuthenticated });
 
   const reviewsPage = usePage();
-  const { data: userReviewsData } = trpc.reviews.getByUser.useQuery(
+  const { data: userReviewsData, error: reviewError, isLoading: reviewsLoading, refetch: reloadReviews } = trpc.reviews.getByUser.useQuery(
     { userId: user?.id || 0, page: reviewsPage.page },
     { enabled: !!user?.id }
   );
@@ -56,7 +56,6 @@ export default function Profile() {
   const updateProfileMutation = trpc.user.updateProfile.useMutation({
     onSuccess: () => {
       toast.success("Profile updated successfully!");
-      utils.user.getProfile.invalidate();
     },
     onError: error => {
       toast.error("Failed to update profile: " + error.message);
@@ -101,6 +100,9 @@ export default function Profile() {
       </div>
     );
   }
+
+  if (profileError || !serverProfile) return <QueryFailure
+    subject="Profile" error={profileError ?? {data:{code:"NOT_FOUND"}}} retry={reload} />;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -273,7 +275,13 @@ export default function Profile() {
           </p>
 
           {/* Submit Button */}
-          <div className="flex gap-4">
+          {serverProfile.upiId && <Button type="button" variant="outline"
+            disabled={updateProfileMutation.isPending}
+            onClick={() => {
+              if (confirm("Remove your saved UPI details? Existing deal payment links will stay unchanged."))
+                updateProfileMutation.mutate({upiId:null, upiName:null});
+            }}>Remove payment details</Button>}
+          <div className="flex flex-wrap gap-4">
             <Button
               type="submit"
               className="flex-1"
@@ -309,7 +317,9 @@ export default function Profile() {
           </Button>
         </section>
 
-        {/* Recent Reviews List */}
+        {reviewsLoading && <p role="status">Loading reviews…</p>}
+        {reviewError && <QueryFailure error={reviewError} subject="Reviews" retry={reloadReviews} />}
+        {!reviewError && userReviewsData?.trustScore.totalReviews === 0 && <p>No reviews yet.</p>}
         {userReviewsData && userReviewsData.reviews.length > 0 && (
           <div className="bg-card border border-border rounded-lg p-6 mt-8">
             <h2 className="text-lg font-bold text-foreground mb-4">

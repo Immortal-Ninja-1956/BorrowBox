@@ -144,8 +144,8 @@ export async function getUsersByIds(userIds: number[]) {
 export async function updateUserProfile(
   userId: number,
   data: {
-    upiId?: string;
-    upiName?: string;
+    upiId?: string | null;
+    upiName?: string | null;
     whatsapp?: string | null;
   }
 ) {
@@ -211,8 +211,6 @@ export async function getItemsBySellerId(sellerId: number) {
     .from(items)
     .where(and(eq(items.sellerId, sellerId), isNull(items.deletedAt))).orderBy(desc(items.createdAt), desc(items.id)).limit(50);
 }
-
-
 
 export async function getPagedItems(options: {
   limit: number;
@@ -459,7 +457,7 @@ type Deal = typeof deals.$inferSelect;
 type Item = typeof items.$inferSelect;
 type Status = Deal["status"];
 type Database = NonNullable<Awaited<ReturnType<typeof getDb>>>;
-type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
+export type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 function conflict(message: string): never {
   throw new PublicError({ code: "CONFLICT", message });
@@ -802,20 +800,6 @@ export function manageDealAsAdmin(dealId: number, adminId: number, review?: {
     }));
 }
 
-export async function getFrozenDeals(adminId: number) {
-  const db = await getDb();
-  return db.transaction(async tx => {
-    await requireAdmin(tx, adminId);
-    const rows = await tx.select({
-      id: deals.id, status: deals.status, updatedAt: deals.updatedAt, evidenceAt: deals.utrSubmittedAt,
-      disputes: deals.disputeCount, itemId: deals.itemId,
-    }).from(deals).where(and(inArray(deals.status, ["DISPUTED", "NEEDS_ATTENTION"]),
-      ne(deals.sellerId, adminId), or(isNull(deals.buyerId), ne(deals.buyerId, adminId))))
-      .orderBy(asc(deals.updatedAt));
-    return rows.map(({updatedAt,...row}) => ({...row, version: updatedAt.toISOString()}));
-  });
-}
-
 // Serialize writers before reading an aggregate under READ COMMITTED.
 // NO KEY UPDATE is compatible with foreign-key checks by other reviewers.
 async function lockRecipients(tx: Transaction, id?: number) {
@@ -907,27 +891,6 @@ export async function createMessage(data: InsertMessage) {
 
 // ─── Admin ────────────────────────────────────────────────────────────────────
 
-export async function getAllUsersAdmin(options?: { limit?: number; offset?: number }) {
-  const limit = options?.limit ?? 100;
-  const offset = options?.offset ?? 0;
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  return await db
-    .select({
-      id: users.id,
-      name: users.name,
-      email: users.email,
-      role: users.role,
-      isBanned: users.isBanned,
-      createdAt: users.createdAt,
-      whatsappVerified: users.whatsappVerified,
-    })
-    .from(users)
-    .orderBy(desc(users.createdAt))
-    .limit(limit)
-    .offset(offset);
-}
-
 export function updateUserBanStatus(userId: number, isBanned: 0 | 1, adminId: number) {
   return audited({ adminId, action: isBanned ? "BAN_USER" : "UNBAN_USER", targetId: userId }, async tx => {
     const changed = await tx.update(users).set({ isBanned }).where(and(
@@ -982,43 +945,6 @@ export async function createItemReport(data: InsertItemReport) {
   return result[0].insertId;
 }
 
-export async function getAllItemReportsAdmin(options?: { limit?: number; offset?: number }) {
-  const limit = options?.limit ?? 100;
-  const offset = options?.offset ?? 0;
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  
-  const reporters = aliasedTable(users, "reporters");
-  const sellers = aliasedTable(users, "sellers");
-
-  return await db
-    .select({
-      id: item_reports.id,
-      itemId: item_reports.itemId,
-      reporterId: item_reports.reporterId,
-      securityAlert: item_reports.securityAlert,
-      reason: item_reports.reason,
-      description: item_reports.description,
-      status: item_reports.status,
-      createdAt: item_reports.createdAt,
-      reporterName: reporters.name,
-      reporterEmail: reporters.email,
-      itemTitle: items.title,
-      sellerId: items.sellerId,
-      sellerName: sellers.name,
-      sellerEmail: sellers.email,
-      sellerBanned: sellers.isBanned,
-      sellerRole: sellers.role,
-    })
-    .from(item_reports)
-    .innerJoin(reporters, eq(item_reports.reporterId, reporters.id))
-    .innerJoin(items, eq(item_reports.itemId, items.id))
-    .innerJoin(sellers, eq(items.sellerId, sellers.id))
-    .orderBy(desc(item_reports.createdAt))
-    .limit(limit)
-    .offset(offset);
-}
-
 export function updateItemReportStatus(reportId: number, status: "OPEN" | "RESOLVED" | "DISMISSED", adminId: number) {
   return audited({ adminId, action: "UPDATE_REPORT_STATUS", targetId: reportId, details: status }, async tx => {
     const changed = await tx.update(item_reports).set({ status }).where(and(
@@ -1062,7 +988,7 @@ export async function isTokenRevoked(tokenHash: string): Promise<boolean> {
 
 // ─── Admin Audit Trail ────────────────────────────────────────────────────────
 
-async function requireAdmin(tx: Transaction, adminId: number) {
+export async function requireAdmin(tx: Transaction, adminId: number) {
   const [admin] = await tx.select({ id: users.id }).from(users).where(and(
     eq(users.id, adminId), eq(users.role, "admin"), isNull(users.deletedAt), eq(users.isBanned, 0)
   )).for("share");
@@ -1083,28 +1009,6 @@ export function removeListingAsAdmin(itemId: number, adminId: number) {
   return audited({ adminId, action: "DELETE_ITEM", targetId: itemId }, tx => retireItem(tx, itemId));
 }
 
-export async function getAdminActions(limit = 100) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  const admins = aliasedTable(users, "admins");
-
-  return await db
-    .select({
-      id: admin_actions.id,
-      adminId: admin_actions.adminId,
-      action: admin_actions.action,
-      targetId: admin_actions.targetId,
-      details: admin_actions.details,
-      timestamp: admin_actions.timestamp,
-      adminName: admins.name,
-      adminEmail: admins.email,
-    })
-    .from(admin_actions)
-    .innerJoin(admins, eq(admin_actions.adminId, admins.id))
-    .orderBy(desc(admin_actions.timestamp))
-    .limit(limit);
-}
-
 // ─── Rejection Review Queue ──────────────────────────────────────────────────
 
 export async function createItemRejection(data: InsertItemRejection) {
@@ -1122,36 +1026,6 @@ export async function createItemRejection(data: InsertItemRejection) {
     const [result] = await tx.insert(item_rejections).values(data).returning({ insertId: item_rejections.id });
     return result.insertId;
   });
-}
-
-export async function getAllItemRejectionsAdmin() {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  const sellers = aliasedTable(users, "sellers");
-
-  return await db
-    .select({
-      id: item_rejections.id,
-      userId: item_rejections.userId,
-      origin: item_rejections.origin,
-      originalItemId: item_rejections.originalItemId,
-      title: item_rejections.title,
-      description: item_rejections.description,
-      amount: item_rejections.amount,
-      imageUrl: item_rejections.imageUrl,
-      category: item_rejections.category,
-      condition: item_rejections.condition,
-      reason: item_rejections.reason,
-      confidenceScores: item_rejections.confidenceScores,
-      status: item_rejections.status,
-      createdAt: item_rejections.createdAt,
-      updatedAt: item_rejections.updatedAt,
-      sellerName: sellers.name,
-      sellerEmail: sellers.email,
-    })
-    .from(item_rejections)
-    .innerJoin(sellers, eq(item_rejections.userId, sellers.id))
-    .orderBy(desc(item_rejections.createdAt), desc(item_rejections.id)).limit(100);
 }
 
 export function dismissRejection(rejectionId: number, adminId: number) {

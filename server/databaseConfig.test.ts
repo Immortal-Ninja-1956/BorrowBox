@@ -1,4 +1,4 @@
-import { createServer, type Socket } from "node:net";
+import { createConnection, createServer, type Socket } from "node:net";
 import { afterEach, expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
 import { databaseConfig } from "./databaseConfig";
@@ -81,3 +81,38 @@ it.skipIf(!fixture || !ca)("rejects untrusted and mismatched PostgreSQL peers th
   await closeDbConnection();
   expect(await databaseReady()).toBe(false);
 }, 15000);
+
+it.skipIf(!fixture)("coalesces readiness while an established connection stalls and recovers", async () => {
+  const target = new URL(fixture!);
+  if (target.hostname !== "127.0.0.1" || !target.port || target.pathname !== "/postgres") throw new Error();
+  const clients = new Set<Socket>();
+  const relay = createServer(client => {
+    const upstream = createConnection({host:"127.0.0.1",port:Number(target.port)});
+    clients.add(client);
+    upstream.on("error", () => client.destroy());
+    client.on("error", () => upstream.destroy());
+    client.on("close", () => { clients.delete(client); upstream.destroy(); });
+    client.pipe(upstream).pipe(client);
+  });
+  await new Promise<void>(resolve => relay.listen(0,"127.0.0.1",resolve));
+  try {
+    const address = relay.address();
+    if (!address || typeof address === "string") throw new Error();
+    const local = new URL(fixture!);
+    local.port = String(address.port);
+    vi.stubEnv("DATABASE_URL",local.href);
+    vi.stubEnv("DATABASE_CA_FILE","");
+    await getDb();
+    expect(await databaseReady()).toBe(true);
+    clients.forEach(client => client.pause());
+    const pending = databaseReady();
+    expect(await pending).toBe(false);
+    for (let i=0; i<100; i++) expect(databaseReady()).toBe(pending);
+    expect(clients.size).toBe(1);
+    clients.forEach(client => client.resume());
+    await vi.waitFor(async () => expect(await databaseReady()).toBe(true));
+  } finally {
+    clients.forEach(client => client.destroy());
+    relay.close();
+  }
+}, 10000);

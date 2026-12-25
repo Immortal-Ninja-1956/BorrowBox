@@ -62,3 +62,21 @@ describe("browser account boundary", () => {
     expect(network.mock.calls[1][1]).toMatchObject({ credentials: "omit", cache: "no-store" });
   });
 });
+
+it.each([
+  ["items.delete", ["items.getById", "dashboard.listings", "user.getPublicProfileById"]],
+  ["deals.confirmWithPin", ["items.getAll", "deals.getByItem", "deals.getById", "dashboard.history", "user.getPublicProfileById"]],
+  ["reviews.create", ["reviews.getByUser", "dashboard.history", "user.getProfileById"]],
+  ["admin.resolveFrozenDeal", ["admin.queues.audit", "admin.queues.frozen", "dashboard.history"]],
+])("invalidates cached pages after %s without touching auth or chat", async (path, targets) => {
+  const store = createSessionStore();
+  store.change(a);
+  const client = store.snapshot()!.queryClient;
+  const keys = [...targets, "auth.me", "messages.getByDealId"].map(name =>
+    [name.split("."), {input:{page:3}, type:"query"}]);
+  for (const key of keys) client.setQueryData(key, "cached");
+  await client.getMutationCache().build(client, {
+    mutationKey: [path.split(".")], mutationFn: async () => true,
+  }).execute(undefined);
+  keys.forEach((key, i) => expect(client.getQueryState(key)?.isInvalidated).toBe(i < targets.length));
+});

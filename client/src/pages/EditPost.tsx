@@ -8,7 +8,6 @@ import { Link, useLocation, useParams } from "wouter";
 
 export default function EditPost() {
   const { isAuthenticated, user, loading: authLoading } = useAuth();
-  const utils = trpc.useUtils();
   const [, setLocation] = useLocation();
   const { id } = useParams<{ id: string }>();
   const itemId = parseInt(id || "0");
@@ -29,7 +28,6 @@ export default function EditPost() {
 
   const updateItemMutation = trpc.items.update.useMutation({
     onSuccess: () => {
-      void utils.items.invalidate();
       toast.success("Listing updated successfully!");
       setLocation(`/item/${itemId}`);
     },

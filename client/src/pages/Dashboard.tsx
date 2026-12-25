@@ -21,11 +21,16 @@ import { keepPreviousData } from "@tanstack/react-query";
 function useHistory(role: "buyer" | "seller", enabled: boolean, poll: boolean) {
   const current = usePage();
   const past = usePage();
-  const query = trpc.dashboard.history.useQuery({ role, page: current.page, completed: past.page }, {
-    enabled, placeholderData: keepPreviousData,
-    refetchInterval: query => poll && !query.state.error && query.state.data?.polling ? 10000 : false,
-    refetchIntervalInBackground: false,
-  });
+  const query = trpc.dashboard.history.useQuery(
+    { role, page: current.page, completed: past.page },
+    {
+      enabled,
+      placeholderData: keepPreviousData,
+      refetchInterval: query =>
+        poll && !query.state.error && query.state.data?.polling ? 10000 : false,
+      refetchIntervalInBackground: false,
+    }
+  );
   const result = query.isPlaceholderData ? undefined : query.data;
   useClamp(current, result?.current);
   useClamp(past, result?.past);
@@ -57,9 +62,13 @@ export default function Dashboard() {
   const sales = useHistory("seller", isAuthenticated, tab === "listings");
   const purchases = useHistory("buyer", isAuthenticated, false);
   const inventory = usePage();
-  const listings = trpc.dashboard.listings.useQuery({ page: inventory.page }, {
-    enabled: isAuthenticated, placeholderData: keepPreviousData,
-  });
+  const listings = trpc.dashboard.listings.useQuery(
+    { page: inventory.page },
+    {
+      enabled: isAuthenticated,
+      placeholderData: keepPreviousData,
+    }
+  );
   useClamp(inventory, listings.isPlaceholderData ? undefined : listings.data);
   const deals = sales.data?.rows;
   const buyerDeals = purchases.data?.rows;
@@ -70,7 +79,9 @@ export default function Dashboard() {
     if (!buyerDeals && !deals) return;
 
     // Find any PAID deal where the user is buyer or seller that hasn't been nudged yet
-    const paidBuyerDeal = buyerDeals?.find(d => d.status === "PAID" && !d.reviewed);
+    const paidBuyerDeal = buyerDeals?.find(
+      d => d.status === "PAID" && !d.reviewed
+    );
     const paidSellerDeal = deals?.find(d => d.status === "PAID" && !d.reviewed);
 
     const dealToNudge = paidBuyerDeal || paidSellerDeal;
@@ -123,7 +134,12 @@ export default function Dashboard() {
     }
   }, [buyerDeals, deals]);
 
-  if (authLoading || sales.isLoading || purchases.isLoading || listings.isLoading) {
+  if (
+    authLoading ||
+    sales.isLoading ||
+    purchases.isLoading ||
+    listings.isLoading
+  ) {
     return (
       <div className="container py-10 space-y-6" role="status">
         <span className="sr-only">Loading dashboard</span>
@@ -154,13 +170,27 @@ export default function Dashboard() {
     );
   }
 
-  if (!sales.data || !purchases.data || !listings.data || sales.isError || purchases.isError || listings.isError) {
-    return <div className="container py-12 space-y-4">
-      <p role="alert">We couldn't load your dashboard. Please try again.</p>
-      <Button onClick={() => {
-        for (const query of [sales, purchases, listings]) if (query.isError) void query.refetch();
-      }}>Try again</Button>
-    </div>;
+  if (
+    !sales.data ||
+    !purchases.data ||
+    !listings.data ||
+    sales.isError ||
+    purchases.isError ||
+    listings.isError
+  ) {
+    return (
+      <div className="container py-12 space-y-4">
+        <p role="alert">We couldn't load your dashboard. Please try again.</p>
+        <Button
+          onClick={() => {
+            for (const query of [sales, purchases, listings])
+              if (query.isError) void query.refetch();
+          }}
+        >
+          Try again
+        </Button>
+      </div>
+    );
   }
   const urgentCount = sales.data.urgent + purchases.data.urgent;
   const metrics = [
@@ -172,124 +202,133 @@ export default function Dashboard() {
 
   return (
     <MotionConfig reducedMotion="user">
-    <div className="container py-8 sm:py-12">
-      <header className="flex flex-wrap items-center justify-between gap-5 mb-8">
-        <div>
-          <h1 className="text-3xl sm:text-4xl font-bold tracking-tight">
-            Your dashboard
-          </h1>
-          <p className="text-muted-foreground mt-2">
-            Manage your listings and track deals.
-          </p>
-        </div>
-        <div className="flex gap-2 flex-wrap">
-          <Button variant="outline" onClick={() => setLocation("/profile")}>
-            Edit profile
-          </Button>
-          <Button onClick={() => setLocation("/create-post")}>
-            <Plus className="size-4" />
-            List an item
-          </Button>
-        </div>
-      </header>
-      {urgentCount > 0 && (
-        <p
-          className="flex items-center gap-3 bg-amber-50 text-amber-950 dark:bg-amber-950 dark:text-amber-100 rounded-xl p-4 mb-5"
-          role="status"
-        >
-          <AlertTriangle className="size-5 shrink-0" />
-          {urgentCount} {urgentCount === 1 ? "deal needs" : "deals need"} your
-          attention. Check your sales and purchases below.
-        </p>
-      )}
-      <dl className="grid grid-cols-2 sm:grid-cols-4 border border-border bg-card rounded-xl mb-8">
-        {metrics.map(([label, count]) => (
-          <div
-            key={label}
-            className="p-4 md:p-6 even:border-l sm:[&:not(:first-child)]:border-l max-sm:[&:nth-child(n+3)]:border-t"
+      <div className="container py-8 sm:py-12">
+        <header className="flex flex-wrap items-center justify-between gap-5 mb-8">
+          <div>
+            <h1 className="text-3xl sm:text-4xl font-bold tracking-tight">
+              Your dashboard
+            </h1>
+            <p className="text-muted-foreground mt-2">
+              Manage your listings and track deals.
+            </p>
+          </div>
+          <div className="flex gap-2 flex-wrap">
+            <Button variant="outline" onClick={() => setLocation("/profile")}>
+              Edit profile
+            </Button>
+            <Button onClick={() => setLocation("/create-post")}>
+              <Plus className="size-4" />
+              List an item
+            </Button>
+          </div>
+        </header>
+        {urgentCount > 0 && (
+          <p
+            className="flex items-center gap-3 bg-amber-50 text-amber-950 dark:bg-amber-950 dark:text-amber-100 rounded-xl p-4 mb-5"
+            role="status"
           >
-            <dt className="text-sm font-medium text-muted-foreground">
-              {label}
-            </dt>
-            <dd className="text-2xl font-bold tabular-nums mt-1">{count}</dd>
-          </div>
-        ))}
-      </dl>
-      <Tabs value={tab} onValueChange={setTab} className="gap-6">
-        <TabsList
-          aria-label="Dashboard sections"
-          className="grid w-full max-w-md grid-cols-2 h-auto p-1"
-        >
-          <TabsTrigger className="min-h-11 text-sm" value="listings">
-            <Store className="size-4 hidden sm:block" />
-            Selling
-          </TabsTrigger>
-          <TabsTrigger className="min-h-11 text-sm" value="purchases">
-            <ShoppingBag className="size-4 hidden sm:block" />
-            Buying
-          </TabsTrigger>
-        </TabsList>
-        <TabsContent value="listings" className="space-y-8">
-          <div>
-            <h2 className="text-xl font-semibold mb-4">Your listings</h2>
-            <Suspense
-              fallback={
-                <div className="flex justify-center p-8">
-                  <Loader2 className="w-8 h-8 animate-spin" />
-                </div>
-              }
+            <AlertTriangle className="size-5 shrink-0" />
+            {urgentCount} {urgentCount === 1 ? "deal needs" : "deals need"} your
+            attention. Check your sales and purchases below.
+          </p>
+        )}
+        <dl className="grid grid-cols-2 sm:grid-cols-4 border border-border bg-card rounded-xl mb-8">
+          {metrics.map(([label, count]) => (
+            <div
+              key={label}
+              className="p-4 md:p-6 even:border-l sm:[&:not(:first-child)]:border-l max-sm:[&:nth-child(n+3)]:border-t"
             >
-              <MyListings
-                sellerItems={sellerItems || []}
-                info={listings.data} change={inventory.setPage} refetchItems={listings.refetch}
-              />
-            </Suspense>
-          </div>
+              <dt className="text-sm font-medium text-muted-foreground">
+                {label}
+              </dt>
+              <dd className="text-2xl font-bold tabular-nums mt-1">{count}</dd>
+            </div>
+          ))}
+        </dl>
+        <Tabs value={tab} onValueChange={setTab} className="gap-6">
+          <TabsList
+            aria-label="Dashboard sections"
+            className="grid w-full max-w-md grid-cols-2 h-auto p-1"
+          >
+            <TabsTrigger className="min-h-11 text-sm" value="listings">
+              <Store className="size-4 hidden sm:block" />
+              Selling
+            </TabsTrigger>
+            <TabsTrigger className="min-h-11 text-sm" value="purchases">
+              <ShoppingBag className="size-4 hidden sm:block" />
+              Buying
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value="listings" className="space-y-8">
+            <div>
+              <h2 className="text-xl font-semibold mb-4">Your listings</h2>
+              <Suspense
+                fallback={
+                  <div className="flex justify-center p-8">
+                    <Loader2 className="w-8 h-8 animate-spin" />
+                  </div>
+                }
+              >
+                <MyListings
+                  sellerItems={sellerItems || []}
+                  info={listings.data}
+                  change={inventory.setPage}
+                />
+              </Suspense>
+            </div>
 
-          <div>
-            <h2 className="text-xl font-semibold mb-4">Sales</h2>
-            <Suspense
-              fallback={
-                <div className="flex justify-center p-8">
-                  <Loader2 className="w-8 h-8 animate-spin" />
-                </div>
-              }
-            >
-              <SellerDeals
-                deals={deals || []}
-                sellerItems={sellerItems || []}
-                refetchDeals={sales.refetch} paging={{ ...sales.data, change: sales.change, changePast: sales.changePast }}
-                refetchItems={listings.refetch}
-                openReviewDealId={openReviewDealId}
-                setOpenReviewDealId={setOpenReviewDealId}
-              />
-            </Suspense>
-          </div>
-        </TabsContent>
+            <div>
+              <h2 className="text-xl font-semibold mb-4">Sales</h2>
+              <Suspense
+                fallback={
+                  <div className="flex justify-center p-8">
+                    <Loader2 className="w-8 h-8 animate-spin" />
+                  </div>
+                }
+              >
+                <SellerDeals
+                  deals={deals || []}
+                  sellerItems={sellerItems || []}
+                  paging={{
+                    ...sales.data,
+                    change: sales.change,
+                    changePast: sales.changePast,
+                  }}
 
-        <TabsContent value="purchases" className="space-y-6">
-          <div>
-            <h2 className="text-xl font-semibold mb-4">
-              Purchases and requests
-            </h2>
-            <Suspense
-              fallback={
-                <div className="flex justify-center p-8">
-                  <Loader2 className="w-8 h-8 animate-spin" />
-                </div>
-              }
-            >
-              <BuyerDeals
-                buyerDeals={buyerDeals || []}
-                refetchBuyerDeals={purchases.refetch} paging={{ ...purchases.data, change: purchases.change, changePast: purchases.changePast }}
-                openReviewDealId={openReviewDealId}
-                setOpenReviewDealId={setOpenReviewDealId}
-              />
-            </Suspense>
-          </div>
-        </TabsContent>
-      </Tabs>
-    </div>
+                  openReviewDealId={openReviewDealId}
+                  setOpenReviewDealId={setOpenReviewDealId}
+                />
+              </Suspense>
+            </div>
+          </TabsContent>
+
+          <TabsContent value="purchases" className="space-y-6">
+            <div>
+              <h2 className="text-xl font-semibold mb-4">
+                Purchases and requests
+              </h2>
+              <Suspense
+                fallback={
+                  <div className="flex justify-center p-8">
+                    <Loader2 className="w-8 h-8 animate-spin" />
+                  </div>
+                }
+              >
+                <BuyerDeals
+                  buyerDeals={buyerDeals || []}
+                  paging={{
+                    ...purchases.data,
+                    change: purchases.change,
+                    changePast: purchases.changePast,
+                  }}
+                  openReviewDealId={openReviewDealId}
+                  setOpenReviewDealId={setOpenReviewDealId}
+                />
+              </Suspense>
+            </div>
+          </TabsContent>
+        </Tabs>
+      </div>
     </MotionConfig>
   );
 }

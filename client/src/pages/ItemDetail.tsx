@@ -34,17 +34,7 @@ import {
 
 import { usePageMetadata } from "@/_core/hooks/usePageMetadata";
 
-const dealLabels: Record<string, string> = {
-  OPEN: "Open",
-  Contacted: "Contacted",
-  Shipped: "Meetup arranged",
-  DELIVERED: "Waiting for buyer",
-  CONFIRMED: "Awaiting payment",
-  PAID: "Completed",
-  CANCELLED: "Cancelled",
-  DISPUTED: "Disputed",
-  NEEDS_ATTENTION: "Needs attention",
-};
+import { statusLabels as dealLabels } from "@/lib/dealLabels";
 
 export default function ItemDetail() {
   const { isAuthenticated, user, loading: authLoading } = useAuth();
@@ -108,7 +98,6 @@ export default function ItemDetail() {
   const createDealMutation = trpc.deals.create.useMutation({
     onSuccess: () => {
       toast.success("Deal started. You can now message the seller.");
-      refetchDeals();
       setLocation("/dashboard");
     },
     onError: err => {

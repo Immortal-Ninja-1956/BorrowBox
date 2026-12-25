@@ -387,6 +387,81 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     return { sell, buy, third, key, itemId, dealId, deliver, item, deal, seller, buyer, other };
   }
 
+  it("pages tied admin histories beyond 200 and keeps unresolved work discoverable", async () => {
+    const f = await fixture();
+    await expect(f.buy.admin.queues.users({page:1})).rejects.toMatchObject({code:"FORBIDDEN"});
+    await sql`INSERT INTO users (name,email) SELECT 'fixture', n||'@example.invalid' FROM generate_series(1,225) n`;
+    await sql`INSERT INTO item_reports ("itemId","reporterId",reason,"securityAlert")
+      SELECT ${f.itemId},${f.buyer.id},'alert',true FROM generate_series(1,225)`;
+    await sql`INSERT INTO admin_actions ("adminId",action,"targetId")
+      SELECT ${f.other.id},'fixture',n FROM generate_series(1,225) n`;
+    await sql`INSERT INTO item_rejections ("userId",title,reason)
+      SELECT ${f.seller.id},'proposal','fixture' FROM generate_series(1,225)`;
+    const q = f.third.admin.queues;
+    for (const query of [q.users, q.audit, q.reports, q.rejections]) {
+      const ids = new Set<number>();
+      for (let page=1; page<=9; page++) {
+        const result = await query({page});
+        expect(result.total).toBeGreaterThanOrEqual(225);
+        expect(result.rows).toHaveLength(25);
+        for (const row of result.rows) ids.add(row.id);
+      }
+      expect(ids.size).toBe(225);
+    }
+    await sql`UPDATE item_reports SET status='RESOLVED' WHERE "itemId"=${f.itemId}`;
+    await sql`UPDATE item_rejections SET status='DISMISSED' WHERE "userId"=${f.seller.id}`;
+    const pending = {page:999,pending:true};
+    expect((await q.reports(pending)).rows.every(r=>r.status==="OPEN")).toBe(true);
+    expect((await q.rejections(pending)).rows.every(r=>r.status==="PENDING")).toBe(true);
+  }, 20000);
+
+  it("keeps compatibility contact and seller payment edits independent", async () => {
+    const f = await fixture();
+    const profile = () => sql`SELECT whatsapp,"whatsappVerified","upiId","upiName" FROM users WHERE id=${f.buyer.id}`.then(rows=>rows[0]);
+    await f.buy.user.updateProfile({whatsapp:"+919876543210"});
+    expect(await profile()).toMatchObject({whatsapp:"+919876543210",upiId:null});
+    await sql`UPDATE users SET "whatsappVerified"=1 WHERE id=${f.buyer.id}`;
+    await f.buy.user.updateProfile({upiId:"demo@upi",upiName:"Student"});
+    expect(await profile()).toMatchObject({whatsappVerified:1,upiId:"demo@upi"});
+    await f.buy.user.updateProfile({whatsapp:""});
+    expect(await profile()).toMatchObject({whatsapp:null,whatsappVerified:0,upiId:"demo@upi"});
+    await f.buy.user.updateProfile({upiId:null,upiName:null});
+    expect(await profile()).toMatchObject({whatsapp:null,upiId:null,upiName:null});
+    await expect(f.sell.user.updateProfile({upiName:null})).rejects.toMatchObject({code:"BAD_REQUEST"});
+    expect(await f.third.system.notifyOwner({title:"test",content:"test"})).toMatchObject({success:false});
+  });
+
+  it("serves canonical discovery routes across the thousand-item boundary", async () => {
+    const f = await fixture();
+    const { discovery } = await import("./_core/discovery");
+    const { default: express } = await import("express");
+    const server = express().use(discovery("https://market.invalid")).listen(0, "127.0.0.1");
+    await new Promise<void>(resolve => server.once("listening", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error();
+      const get = async (path:string) => {
+        const response = await fetch("http://127.0.0.1:" + address.port + path);
+        expect(response.status).toBe(200);
+        return response.text();
+      };
+      expect(await get("/robots.txt")).toContain("Sitemap: https://market.invalid/sitemap.xml");
+      expect(await get("/sitemap.xml")).toContain("https://market.invalid/item/" + f.itemId);
+      await sql`INSERT INTO items ("sellerId",title,amount)
+        SELECT ${f.seller.id},'discovery '||n,25 FROM generate_series(1,1001) n`;
+      expect(await get("/sitemap.xml")).toContain("https://market.invalid/sitemaps/2.xml");
+      const first = await get("/sitemaps/1.xml");
+      expect(first).toBe(await get("/sitemaps/1.xml"));
+      const second = await get("/sitemaps/2.xml");
+      const ids = Array.from((first + second).matchAll(/item\/(\d+)</g)).map(match=>Number(match[1]));
+      expect(ids.length).toBeGreaterThan(1000);
+      expect(ids).toEqual(Array.from(new Set(ids)).sort((a,b)=>a-b));
+    } finally {
+      server.close();
+      await sql`DELETE FROM items WHERE "sellerId"=${f.seller.id} AND title LIKE 'discovery %'`;
+    }
+  });
+
   it("bounds large histories, preserves cursor ties and clamps shrinking pages", async () => {
     const f = await fixture();
     await sql`INSERT INTO messages ("dealId","senderId",text)

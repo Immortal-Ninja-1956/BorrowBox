@@ -6,14 +6,7 @@ import { Link, Redirect } from "wouter";
 import { ArrowRight, MapPin, Plus } from "lucide-react";
 import { CategoryArt } from "@/components/CategoryArt";
 
-const categories = [
-  ["Books", "#efeaff"],
-  ["Electronics", "#ffe9db"],
-  ["Furniture", "#ddf4ec"],
-  ["Clothing", "#ffeadf"],
-  ["Sports", "#e2eeff"],
-  ["Other", "#fff2cd"],
-] as const;
+import { categoryTiles as categories } from "@/lib/categories";
 
 const steps = [
   [

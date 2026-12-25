@@ -8,7 +8,6 @@ import { Link, useLocation } from "wouter";
 
 export default function CreatePost() {
   const { isAuthenticated, loading: authLoading } = useAuth();
-  const utils = trpc.useUtils();
   const [, setLocation] = useLocation();
 
   usePageMetadata(
@@ -18,7 +17,6 @@ export default function CreatePost() {
 
   const createItemMutation = trpc.items.create.useMutation({
     onSuccess: () => {
-      void utils.items.invalidate();
       toast.success("Item posted successfully!");
       setLocation("/dashboard");
     },

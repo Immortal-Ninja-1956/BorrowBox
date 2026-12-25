@@ -63,3 +63,16 @@ describe("Deal handoff screens", () => {
     expect(seller.includes("Complete the Deal (Secure Handshake)")).toBe(ready);
   });
 });
+
+it.each([
+  ["FORBIDDEN", "permission"], ["NOT_FOUND", "Deal not found"],
+  ["SERVICE_UNAVAILABLE", "Could not load deal"], ["UNAUTHORIZED", "Sign in"],
+])("distinguishes confirmation errors %s", (code, label) => {
+  readDeal.mockReturnValue({error:{data:{code},message:"private details"}});
+  const html = renderToStaticMarkup(createElement(Router, {
+    ssrPath: "/", children: createElement(BuyerConfirmation),
+  }));
+  expect(html).toContain(label);
+  expect(html).not.toContain("private details");
+  expect(html).toContain("Try again");
+});
