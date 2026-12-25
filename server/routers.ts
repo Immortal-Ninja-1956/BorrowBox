@@ -341,7 +341,7 @@ export const appRouter = router({
         const finalCondition = input.condition !== undefined ? input.condition : item.condition;
 
         const photo = await listingPhoto(ctx.user.id, input, item.imageUrl);
-        const textCheck = item.approvedText && finalTitle === item.title && finalDescription === item.description
+        const textCheck = item.approvedText && finalTitle === item.title && (finalDescription ?? "") === (item.description ?? "")
           ? { safe: true } : checkTextModeration(finalTitle, finalDescription);
         if (!textCheck.safe) {
           try {

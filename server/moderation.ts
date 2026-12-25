@@ -52,6 +52,7 @@ export const BANNED_KEYWORDS: string[] = [
   "weapon",
   "weapons",
   "gun", "guns", "handgun", "shotgun", "gunpowder", "machinegun", "airgun",
+  "crystalmeth", "vapepen", "weedpen", "ecigarette", "pocketknife",
   "methamphetamine", "methadone", "vaping", "vapes", "explosive",
   "pistol",
   "rifle",

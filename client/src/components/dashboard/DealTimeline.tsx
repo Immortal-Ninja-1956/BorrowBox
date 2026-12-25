@@ -11,6 +11,7 @@ import {
 interface DealTimelineProps {
   dealId: number;
   currentStatus: string;
+  createdAt?: Date | string;
   isBuyer?: boolean;
   pinAttempts?: number;
   pinLockedAt?: any;
@@ -73,6 +74,7 @@ const STEPS: Step[] = [
 export const DealTimeline: React.FC<DealTimelineProps> = ({
   dealId,
   currentStatus,
+  createdAt,
   isBuyer = false,
   pinAttempts = 0,
   pinLockedAt = null,
@@ -120,11 +122,13 @@ export const DealTimeline: React.FC<DealTimelineProps> = ({
 
   // Helper to find event timestamp for a given status step
   const getTimestampForStep = (stepId: string) => {
-    if (!events) return null;
-    const recent = [...events].reverse();
-    const match = recent.find(e => e.toStatus === stepId);
-    if (!match) return null;
-    return new Date(match.timestamp).toLocaleTimeString([], {
+    const recent = [...(events ?? [])].reverse();
+    const reopened = recent.findIndex(e => e.toStatus === "OPEN");
+    const current = reopened === -1 ? recent : recent.slice(0, reopened + 1);
+    const time = current.find(e => e.toStatus === stepId)?.timestamp ??
+      (stepId === "OPEN" ? createdAt : null);
+    if (!time) return null;
+    return new Date(time).toLocaleTimeString([], {
       hour: "2-digit",
       minute: "2-digit",
       month: "short",

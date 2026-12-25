@@ -61,6 +61,9 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     await sql`INSERT INTO item_reports ("itemId","reporterId",reason,"securityAlert")
       VALUES (${itemId},${f.buyer.id},'alert',true),(${itemId},${f.buyer.id},'alert',true)`;
     expect(await sql`SELECT * FROM item_reports WHERE "itemId"=${itemId}`).toHaveLength(3);
+    const reports = (await f.third.admin.getReports()).filter(r => r.itemId === itemId);
+    expect(reports.filter(r => r.securityAlert)).toHaveLength(2);
+    expect(reports.find(r => !r.securityAlert)?.reason).toBe("Security Alert: Brute Force");
     await f.buy.deals.cancel(f.key);
     const retry = await f.buy.deals.create({itemId});
     await f.sell.deals.updateStatus({...retry,status:"DELIVERED"});
@@ -733,8 +736,11 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
       await old`DELETE FROM reviews WHERE rating=4`;
       await old`UPDATE item_reports SET reason='Security Alert: Brute Force',
         description='Global PIN failure limit reached. PIN verification locked until the window resets.' WHERE reason='b'`;
+      await old`INSERT INTO item_reports ("itemId","reporterId",reason,description) VALUES
+        (1,2,'Security Alert: Brute Force','User 2 has exceeded the global PIN attempt limit (15 failed attempts across deals) and is locked for 1 hour.')`;
       await upgradeOperations();
-      expect(await old`SELECT * FROM item_reports WHERE "securityAlert"`).toHaveLength(1);
+      expect(await old`SELECT * FROM item_reports WHERE "securityAlert"`).toHaveLength(2);
+      expect(await old`SELECT * FROM item_reports WHERE NOT "securityAlert"`).toHaveLength(1);
       for (const migration of updates.slice(7)) await old.begin(async tx => {
         for (const statement of migration.sql) await tx.unsafe(statement);
       });

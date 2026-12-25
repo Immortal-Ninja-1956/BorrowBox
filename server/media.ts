@@ -5,6 +5,7 @@ import { PublicError, logFailure } from "./_core/errors";
 import type { getDb } from "./db";
 import type { VisionSafetyResult } from "./vision";
 
+// Bump when the model, moderation policy or thresholds change.
 export const visionPolicy = "campus-vision-v2";
 export const verdictLifetime = 24 * 60 * 60 * 1000;
 
@@ -23,7 +24,7 @@ export async function registerPhoto(
 ) {
   const id = randomUUID();
   await db.insert(mediaAssets).values({
-    id, ownerId, storage, visionPolicy, checkedAt: new Date(), approved: result.safe ? 1 : 0,
+    id, ownerId, storage, visionPolicy, checkedAt: result.checkedAt ?? new Date(), approved: result.safe ? 1 : 0,
     reason: result.reason, confidenceScores: JSON.stringify(result.confidenceScores ?? {}),
   });
   const url = await save(id);

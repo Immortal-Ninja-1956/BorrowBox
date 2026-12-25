@@ -271,6 +271,8 @@ export default function BuyerConfirmation() {
       {/* Content */}
       <div className="container max-w-2xl py-8 [overflow-wrap:anywhere]">
         <DealTimeline
+          key={deal.status}
+          createdAt={deal.createdAt}
           dealId={deal.id}
           currentStatus={deal.status}
           isBuyer={true}

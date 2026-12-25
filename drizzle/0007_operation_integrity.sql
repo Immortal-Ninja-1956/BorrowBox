@@ -6,7 +6,8 @@ ALTER TABLE item_reports ADD COLUMN "securityAlert" boolean NOT NULL DEFAULT fal
 -- Historical alerts have no authenticated provenance. Preserve the known legacy signature.
 UPDATE item_reports SET "securityAlert" = true
 WHERE reason = 'Security Alert: Brute Force'
-  AND description = 'Global PIN failure limit reached. PIN verification locked until the window resets.';
+  AND (description = 'Global PIN failure limit reached. PIN verification locked until the window resets.'
+    OR description = 'User ' || "reporterId" || ' has exceeded the global PIN attempt limit (15 failed attempts across deals) and is locked for 1 hour.');
 --> statement-breakpoint
 DO $$
 DECLARE conflicts text;

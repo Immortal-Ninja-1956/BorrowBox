@@ -1,3 +1,4 @@
+import { visionPolicy as policy, verdictLifetime as ttl } from "./media";
 import { logFailure } from "./_core/errors";
 import vision from "@google-cloud/vision";
 import crypto from "crypto";
@@ -30,8 +31,6 @@ if (hasCredentials) {
 // In-memory hash cache for ultra-fast deduplication
 const visionMemoryCache = new Map<string, { value: VisionSafetyResult; expires: number }>();
 const checking = new Map<string, Promise<VisionSafetyResult>>();
-// Bump on any policy, model or threshold change. Legacy hashes cannot hit.
-import { visionPolicy as policy, verdictLifetime as ttl } from "./media";
 function remember(key: string, value: VisionSafetyResult, checkedAt = Date.now()) {
   if (visionMemoryCache.size >= 256) visionMemoryCache.delete(visionMemoryCache.keys().next().value!);
   visionMemoryCache.set(key, { value, expires: Math.min(checkedAt + ttl, Date.now() + 15 * 60 * 1000) });
@@ -39,6 +38,7 @@ function remember(key: string, value: VisionSafetyResult, checkedAt = Date.now()
 
 export interface VisionSafetyResult {
   safe: boolean;
+  checkedAt?: Date;
   unavailable?: boolean;
   reason?: string;
   confidenceScores?: {
@@ -154,6 +154,7 @@ async function inspectImage(imageBuffer: Buffer, imageHash: string): Promise<Vis
 
         const result: VisionSafetyResult = {
           safe: dbCached.safe === 1,
+          checkedAt: dbCached.createdAt,
           reason: dbCached.reason || undefined,
           confidenceScores: dbCached.confidenceScores ? JSON.parse(dbCached.confidenceScores) : undefined,
         };
@@ -193,6 +194,7 @@ async function inspectImage(imageBuffer: Buffer, imageHash: string): Promise<Vis
     const helperCacheAndReturn = async (verdict: { safe: boolean; reason?: string }) => {
       const fullResult: VisionSafetyResult = {
         ...verdict,
+        checkedAt: new Date(),
         confidenceScores,
       };
 

@@ -332,7 +332,7 @@ export async function updateItem(
     if (!item || item.status !== "OPEN" || item.revision !== revision) conflict("Listing is no longer editable.");
     updateData.revision = item.revision + 1;
     if ((data.title !== undefined && data.title !== item.title) ||
-        (data.description !== undefined && data.description !== item.description)) updateData.approvedText = false;
+        (data.description !== undefined && data.description !== (item.description ?? ""))) updateData.approvedText = false;
     if (data.imageUrl && data.imageUrl !== item.imageUrl) await holdPhoto(tx, owner, data.imageUrl);
     await tx.update(items).set(updateData).where(eq(items.id, itemId));
   });
@@ -447,7 +447,9 @@ export async function setDealUtr(dealId: number, utr: string, buyerId: number) {
       if (deal.utr !== null || !["PAID", "DISPUTED"].includes(deal.status)) {
         conflict("Evidence already submitted or deal state changed.");
       }
-      await tx.update(deals).set({ utr, utrSubmittedAt: new Date() }).where(eq(deals.id, dealId));
+      // A review loaded in the same clock tick must still become stale.
+      const submitted = new Date(Math.max(Date.now(), deal.updatedAt.getTime() + 1));
+      await tx.update(deals).set({ utr, utrSubmittedAt: submitted, updatedAt: submitted }).where(eq(deals.id, dealId));
     }, buyerId);
   } catch (error) {
     const cause = error instanceof Error ? error.cause ?? error : error;
@@ -1044,6 +1046,7 @@ export async function getAllItemReportsAdmin(options?: { limit?: number; offset?
       id: item_reports.id,
       itemId: item_reports.itemId,
       reporterId: item_reports.reporterId,
+      securityAlert: item_reports.securityAlert,
       reason: item_reports.reason,
       description: item_reports.description,
       status: item_reports.status,

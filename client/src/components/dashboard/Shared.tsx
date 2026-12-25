@@ -285,6 +285,8 @@ export function DealCard({
       </div>
 
       <DealTimeline
+        key={deal.status}
+        createdAt={deal.createdAt}
         dealId={deal.id}
         currentStatus={deal.status}
         isBuyer={false}
@@ -645,6 +647,8 @@ export function PurchasedDealCard({
   return (
     <div className="bg-card border border-border rounded-xl p-4 sm:p-6 shadow-xs transition-all flex flex-col gap-6">
       <DealTimeline
+        key={deal.status}
+        createdAt={deal.createdAt}
         dealId={deal.id}
         currentStatus={deal.status}
         isBuyer={true}

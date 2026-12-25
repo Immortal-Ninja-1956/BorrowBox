@@ -339,6 +339,7 @@ export default function AdminDashboard() {
                             </span>
                           </TableCell>
                           <TableCell>
+                            <span className="block text-xs text-muted-foreground">{r.securityAlert ? "PIN alert" : "User report"}</span>
                             <span className="capitalize">{r.reason}</span>
                           </TableCell>
                           <TableCell
