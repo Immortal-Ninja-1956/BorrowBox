@@ -34,7 +34,8 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     vi.stubEnv("PIN_PREVIOUS_KEYS", "");
     vi.stubEnv("PIN_ENCRYPTION_KEY", randomBytes(32).toString("hex"));
     vi.stubEnv("DEAL_HMAC_SECRET", randomUUID());
-    sql = postgres(url.href, { onnotice: () => {} });
+    // Raw fixture inserts must use the same UTC convention as application writes.
+    sql = postgres(url.href, { connection: { TimeZone: "UTC" }, onnotice: () => {} });
     await migrate(drizzle(sql), migrations);
   }, 30000);
 
@@ -387,6 +388,40 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     const deal = async () => (await sql`SELECT * FROM deals WHERE id=${dealId}`)[0];
     return { sell, buy, third, key, itemId, dealId, deliver, item, deal, seller, buyer, other };
   }
+
+  it.each(["UTC", "Asia/Kolkata", "America/New_York"])(
+    "preserves instants with a %s database default", async zone => {
+      await closeDbConnection();
+      // Change only this suite's disposable database. Reconnect the application
+      // so the test exercises the startup settings used by every pool member.
+      await admin`ALTER DATABASE ${admin(database)} SET timezone TO ${admin(zone)}`;
+      try {
+        const before = Date.now();
+        const f = await fixture();
+        await f.deliver();
+        await f.buy.messages.send({ ...f.key, text: "Time check" });
+        const deal = await f.sell.deals.getById({ id: f.dealId });
+        const [event] = await f.sell.deals.getEvents(f.key);
+        const [message] = await f.sell.messages.getByDealId(f.key);
+        await f.third.admin.banUser({ userId: f.buyer.id, isBanned: 1 });
+        const audit = (await f.third.admin.getAuditLogs()).find(log => log.targetId === f.buyer.id);
+        const after = Date.now();
+        for (const instant of [deal.createdAt, event.timestamp, message.createdAt, audit?.timestamp]) {
+          expect(instant).toBeInstanceOf(Date);
+          expect(instant!.getTime()).toBeGreaterThanOrEqual(before);
+          expect(instant!.getTime()).toBeLessThanOrEqual(after);
+        }
+        const [stored] = await sql`SELECT "createdAt"::text AS created, "updatedAt"::text AS updated
+          FROM deals WHERE id = ${f.dealId}`;
+        expect(Date.parse(stored.created + "Z")).toBe(deal.createdAt.getTime());
+        expect(Date.parse(stored.updated + "Z")).toBeGreaterThanOrEqual(before);
+        expect(Date.parse(stored.updated + "Z")).toBeLessThanOrEqual(after);
+      } finally {
+        await closeDbConnection();
+        await admin`ALTER DATABASE ${admin(database)} RESET timezone`;
+      }
+    }
+  );
 
   it("pages tied admin histories beyond 200 and keeps unresolved work discoverable", async () => {
     const f = await fixture();

@@ -75,9 +75,10 @@ it.skipIf(!fixture || !ca)("rejects untrusted and mismatched PostgreSQL peers th
   vi.stubEnv("DATABASE_CA_FILE", ca);
   const db = await getDb();
   expect(await databaseReady()).toBe(true);
-  const [row] = await db.execute(sql`SELECT ssl, current_setting('statement_timeout') AS budget
+  const [row] = await db.execute(sql`SELECT ssl, current_setting('statement_timeout') AS budget,
+    current_setting('TimeZone') AS zone
     FROM pg_stat_ssl WHERE pid = pg_backend_pid()`);
-  expect(row).toMatchObject({ ssl: true, budget: "15s" });
+  expect(row).toMatchObject({ ssl: true, budget: "15s", zone: "UTC" });
   await closeDbConnection();
   expect(await databaseReady()).toBe(false);
 }, 15000);

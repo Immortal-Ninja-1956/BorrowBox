@@ -47,7 +47,9 @@ async function connectDatabase() {
       const options = {
         socket: () => databaseSocket(credentials),
         ...credentials, prepare: false, connect_timeout: 5, idle_timeout: 30,
-        connection: { statement_timeout: 15000, lock_timeout: 5000 },
+        // Drizzle writes ISO UTC and reads zone-less timestamps as UTC.
+        // Match database defaults and clock functions on every pool connection.
+        connection: { TimeZone: "UTC", statement_timeout: 15000, lock_timeout: 5000 },
         onnotice: () => {},
       };
       pool = postgres(options);
