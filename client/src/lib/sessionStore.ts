@@ -27,7 +27,7 @@ function createScope(generation: number, session: Identity | null) {
     async fetch(input: RequestInfo | URL, init?: RequestInit) {
       const signals = [controller.signal];
       if (init?.signal) signals.push(init.signal);
-      if (String(input).includes("/api/trpc/auth.me")) signals.push(AbortSignal.timeout(15000));
+      signals.push(AbortSignal.timeout(String(input).includes("/api/trpc/auth.me") ? 15000 : 90000));
       const signal = AbortSignal.any(signals);
       signal.throwIfAborted();
       const headers = new Headers(init?.headers);

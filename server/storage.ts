@@ -1,3 +1,6 @@
+import { boundedProvider } from "./_core/deadline";
+const transfer = boundedProvider(4, 18000);
+const deletion = boundedProvider(2, 18000);
 import { v2 as cloudinary } from "cloudinary";
 import { mkdir, writeFile, unlink } from "node:fs/promises";
 import type { MediaAsset } from "../drizzle/schema";
@@ -49,9 +52,9 @@ export async function uploadFile(bytes: Buffer, id: string) {
     await writeFile(path.join(uploads, key + ".webp"), bytes, { flag: "wx" });
     return "/uploads/" + key + ".webp";
   }
-  const result = await cloudinary.uploader.upload("data:image/webp;base64," + bytes.toString("base64"), {
+  const result = await transfer(() => cloudinary.uploader.upload("data:image/webp;base64," + bytes.toString("base64"), {
     type: "authenticated", public_id: "borrowbox/" + key, overwrite: false, timeout: 15000,
-  });
+  }));
   const url = new URL(result.secure_url);
   if (result.public_id !== "borrowbox/" + key || url.protocol !== "https:" ||
       url.hostname !== "res.cloudinary.com" || !url.pathname.includes("/image/authenticated/") || !url.pathname.endsWith("/borrowbox/" + key + ".webp")) {
@@ -74,7 +77,7 @@ export async function removePhoto(asset: MediaAsset) {
   const legacy = current.startsWith("authenticated:") && asset.storage === current.replace("authenticated:", "cloud:");
   if (!legacy && asset.storage !== current) throw new Error("Storage changed");
   const options = { type: legacy ? "upload" : "authenticated", invalidate: true, timeout: 15000 };
-  const result = await cloudinary.uploader.destroy("borrowbox/" + key, options);
+  const result = await deletion(() => cloudinary.uploader.destroy("borrowbox/" + key, options));
   if (!["ok", "not found"].includes(result.result)) throw new Error("Deletion incomplete");
 }
 

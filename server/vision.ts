@@ -1,3 +1,5 @@
+import { boundedProvider } from "./_core/deadline";
+const inspect = boundedProvider(8, 12000);
 import { visionPolicy as policy, verdictLifetime as ttl } from "./media";
 import { logFailure } from "./_core/errors";
 import vision from "@google-cloud/vision";
@@ -167,7 +169,7 @@ async function inspectImage(imageBuffer: Buffer, imageHash: string): Promise<Vis
 
     // ── GCV API EXECUTION (Cache MISS) ───────────────────────────────────────
 
-    const [result] = await client.annotateImage({
+    const [result] = await inspect<any[]>(() => client.annotateImage({
       image: { content: imageBuffer },
       features: [
         { type: "SAFE_SEARCH_DETECTION" },
@@ -176,7 +178,7 @@ async function inspectImage(imageBuffer: Buffer, imageHash: string): Promise<Vis
         { type: "TEXT_DETECTION" },
         { type: "FACE_DETECTION", maxResults: 1 },
       ],
-    }, { timeout: 10000, retry: null });
+    }, { timeout: 10000, retry: null }));
     if (result.error || !result.safeSearchAnnotation) throw new Error("Incomplete moderation");
 
     const labels = (result.labelAnnotations ?? []).map((l: any) => ({
@@ -323,4 +325,8 @@ async function inspectImage(imageBuffer: Buffer, imageHash: string): Promise<Vis
     logFailure("vision.check");
     return { safe: false, unavailable: true };
   }
+}
+
+export async function closeVision() {
+  await client?.close();
 }

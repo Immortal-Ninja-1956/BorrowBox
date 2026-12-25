@@ -29,15 +29,12 @@ import {
   getDealsByBuyerId,
   manageDealAsAdmin,
   getFrozenDeals,
-  updateUserResetToken,
-  getUserByResetToken,
   createReview,
   getReviewsByDealId,
   getUserTrustScore,
   getUserReviews,
   getMessagesByDealId,
   createMessage,
-  incrementUserTokenVersion,
   getAllUsersAdmin,
   updateUserBanStatus,
   getPlatformStats,
@@ -137,7 +134,7 @@ export const appRouter = router({
 
     getProfileById: protectedProcedure
       .input(z.object({ userId: recordId, itemId: recordId.optional() }))
-      .query(async ({ ctx, input }) => {
+      .query(async ({ input }) => {
         const user = await getUserById(input.userId);
         if (!user) return null;
         const trustScore = await getUserTrustScore(input.userId);
@@ -576,13 +573,6 @@ export const appRouter = router({
 
         await advanceDealStatusAtomically(input.dealId, deal.status, input.status, ctx.user.id);
 
-        // Notify buyer
-        if (deal.buyerId) {
-          const buyer = await getUserById(deal.buyerId);
-          if (buyer?.email) {
-            console.log("[Email] Deal notification simulated.");
-          }
-        }
         return { success: true };
       }),
 
@@ -664,16 +654,6 @@ export const appRouter = router({
             });
           }
           throw err;
-        }
-
-        // Notify other party (simulation)
-        const otherPartyId =
-          ctx.user.id === deal.sellerId ? deal.buyerId : deal.sellerId;
-        if (otherPartyId) {
-          const otherUser = await getUserById(otherPartyId);
-          if (otherUser?.email) {
-            console.log("[Email] Deal notification simulated.");
-          }
         }
 
         return { success: true };

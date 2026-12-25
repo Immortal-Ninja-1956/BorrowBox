@@ -45,7 +45,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import confetti from "canvas-confetti";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 
 export const categoryMetadata: Record<string, { icon: any }> = {
   Books: { icon: BookOpen },

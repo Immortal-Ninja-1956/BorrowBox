@@ -3,12 +3,11 @@ import { isAllowedEmail } from "./_core/identity";
 import { checkTextModeration } from "./moderation";
 import { holdPhoto } from "./media";
 import { PublicError, logFailure } from "./_core/errors";
-import { eq, desc, and, or, sql, like, ilike, asc, lt, ne, inArray, isNull, gte, lte } from "drizzle-orm";
+import { eq, desc, and, or, sql, ilike, asc, lt, ne, inArray, isNull, gte, lte } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { users, items, deals, reviews, messages, item_reports, revoked_tokens, revokedSessions, admin_actions, item_rejections, image_vision_cache, deal_events, user_pin_failures } from "../drizzle/schema";
 import type {
-  InsertUser,
   InsertReview,
   InsertMessage,
   InsertItemReport,
@@ -16,7 +15,7 @@ import type {
   InsertItemRejection,
   InsertImageVisionCache,
 } from "../drizzle/schema";
-import crypto from "crypto";
+import { databaseSocket } from "./databaseSocket";
 
 import { parseCurrencyAmount } from "../shared/currency";
 import { canCompleteDeal, canParticipantCancel, isDealFrozen, isValidDealTransition } from "../shared/dealLifecycle";
@@ -45,11 +44,13 @@ async function connectDatabase() {
   for (let attempt = 0; attempt < 2; attempt++) {
     let pool: postgres.Sql | undefined;
     try {
-      pool = postgres({
+      const options = {
+        socket: () => databaseSocket(credentials),
         ...credentials, prepare: false, connect_timeout: 5, idle_timeout: 30,
         connection: { statement_timeout: 15000, lock_timeout: 5000 },
         onnotice: () => {},
-      });
+      };
+      pool = postgres(options);
       await probe(pool`SELECT 1`, 6000);
       const db = drizzle(pool);
       client = pool;
@@ -155,21 +156,6 @@ export async function updateUserProfile(
   if (data.upiName !== undefined) updateData.upiName = data.upiName;
   if (data.whatsapp !== undefined) updateData.whatsapp = data.whatsapp;
   return await db.update(users).set(updateData).where(and(eq(users.id, userId), isNull(users.deletedAt)));
-}
-
-export async function updateUserEmailOtp(
-  userId: number,
-  otp: string,
-  expiresAt: Date
-) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  // Store a SHA-256 hash — the raw OTP never touches the database
-  const otpHash = crypto.createHash("sha256").update(otp).digest("hex");
-  return await db
-    .update(users)
-    .set({ emailOtp: otpHash, emailOtpExpiresAt: expiresAt })
-    .where(eq(users.id, userId));
 }
 
 // ─── Items ────────────────────────────────────────────────────────────────────
@@ -827,50 +813,6 @@ export async function getFrozenDeals(adminId: number) {
       .orderBy(asc(deals.updatedAt));
     return rows.map(({updatedAt,...row}) => ({...row, version: updatedAt.toISOString()}));
   });
-}
-
-export async function updateUserResetToken(
-  email: string,
-  token: string | null,
-  expiresAt: Date | null
-) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  
-  let tokenHash = null;
-  if (token) {
-    tokenHash = crypto.createHash("sha256").update(token).digest("hex");
-  }
-
-  return await db
-    .update(users)
-    .set({ resetToken: tokenHash, resetTokenExpiresAt: expiresAt })
-    .where(eq(users.email, email));
-}
-
-export async function getUserByResetToken(token: string) {
-  const db = await getDb();
-  if (!db) return undefined;
-
-  const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
-
-  const result = await db
-    .select()
-    .from(users)
-    .where(eq(users.resetToken, tokenHash))
-    .limit(1);
-  return result.length > 0 ? result[0] : undefined;
-}
-
-
-
-export async function incrementUserTokenVersion(userId: number) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  return await db
-    .update(users)
-    .set({ tokenVersion: sql`${users.tokenVersion} + 1` })
-    .where(eq(users.id, userId));
 }
 
 // Serialize writers before reading an aggregate under READ COMMITTED.
