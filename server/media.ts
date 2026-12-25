@@ -5,6 +5,9 @@ import { PublicError, logFailure } from "./_core/errors";
 import type { getDb } from "./db";
 import type { VisionSafetyResult } from "./vision";
 
+export const visionPolicy = "campus-vision-v2";
+export const verdictLifetime = 24 * 60 * 60 * 1000;
+
 type Database = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
@@ -20,7 +23,7 @@ export async function registerPhoto(
 ) {
   const id = randomUUID();
   await db.insert(mediaAssets).values({
-    id, ownerId, storage, approved: result.safe ? 1 : 0,
+    id, ownerId, storage, visionPolicy, checkedAt: new Date(), approved: result.safe ? 1 : 0,
     reason: result.reason, confidenceScores: JSON.stringify(result.confidenceScores ?? {}),
   });
   const url = await save(id);
@@ -43,20 +46,17 @@ export async function ownedPhoto(db: Database | Tx, owner: number, url: string, 
 
 export async function holdPhoto(tx: Tx, owner: number, url: string, review = false) {
   const row = await ownedPhoto(tx, owner, url);
-  if (!review && !row.approved) invalidPhoto();
+  if (!review && (!row.approved || row.visionPolicy !== visionPolicy || !row.checkedAt ||
+      row.checkedAt.getTime() <= Date.now() - verdictLifetime)) invalidPhoto();
   await tx.update(mediaAssets).set({ unusedSince: null }).where(eq(mediaAssets.id, row.id));
 }
 
-// Legacy review rows predate ownership records. Never permit a managed image
-// to be re-attached by a review action after deletion has begun.
-export async function holdReviewPhoto(tx: Tx, owner: number, url: string) {
-  const [row] = await tx.select().from(mediaAssets).where(eq(mediaAssets.url, url)).for("update");
-  if (row || /\/bb_[a-f0-9-]{36}\.webp$/.test(url)) await holdPhoto(tx, owner, url, true);
-}
-
-// Keep all listing references (including historical sales) and open reviews.
+// Retain published listings, transaction history, reports and pending reviews.
 // Recheck after acquiring a lock so a concurrent attachment always wins or fails.
-const unused = sql`NOT EXISTS (SELECT 1 FROM items i WHERE i."imageUrl" = ${mediaAssets.url})
+const unused = sql`NOT EXISTS (SELECT 1 FROM items i WHERE i."imageUrl" = ${mediaAssets.url}
+    AND (i."deletedAt" IS NULL OR i.status = 'SOLD' OR EXISTS (SELECT 1 FROM deals d WHERE d."itemId"=i.id)
+      OR EXISTS (SELECT 1 FROM item_reports p WHERE p."itemId"=i.id)))
+  AND NOT EXISTS (SELECT 1 FROM deals d WHERE d."listingPhoto" = ${mediaAssets.url})
   AND NOT EXISTS (SELECT 1 FROM item_rejections r WHERE r."imageUrl" = ${mediaAssets.url} AND r.status = 'PENDING')`;
 
 export async function cleanPhotos(db: Database, remove: (asset: MediaAsset) => Promise<void>) {

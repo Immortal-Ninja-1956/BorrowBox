@@ -210,6 +210,7 @@ export const appRouter = router({
         if (!textCheck.safe) {
           try {
             await createItemRejection({
+              origin: "create",
               userId: ctx.user.id,
               title: input.title,
               description: input.description,
@@ -233,6 +234,7 @@ export const appRouter = router({
         if (photo && !photo.approved) {
           try {
             await createItemRejection({
+              origin: "create",
               userId: ctx.user.id,
               title: input.title,
               description: input.description,
@@ -339,15 +341,17 @@ export const appRouter = router({
         const finalCondition = input.condition !== undefined ? input.condition : item.condition;
 
         const photo = await listingPhoto(ctx.user.id, input, item.imageUrl);
-        const textCheck = checkTextModeration(finalTitle, finalDescription);
+        const textCheck = item.approvedText && finalTitle === item.title && finalDescription === item.description
+          ? { safe: true } : checkTextModeration(finalTitle, finalDescription);
         if (!textCheck.safe) {
           try {
             await createItemRejection({
+              origin: "edit", originalItemId: item.id, baseRevision: item.revision,
               userId: ctx.user.id,
               title: finalTitle,
               description: finalDescription,
               amount: finalAmount,
-              imageUrl: photo?.url,
+              imageUrl: photo?.url ?? input.imageUrl ?? item.imageUrl,
               category: finalCategory,
               condition: finalCondition,
               reason: textCheck.reason || "Your listing was flagged for restricted content. Please review your title and description.",
@@ -366,6 +370,7 @@ export const appRouter = router({
         if (photo && !photo.approved) {
           try {
             await createItemRejection({
+              origin: "edit", originalItemId: item.id, baseRevision: item.revision,
               userId: ctx.user.id,
               title: finalTitle,
               description: finalDescription,
@@ -392,7 +397,7 @@ export const appRouter = router({
             message: "This listing is no longer editable since it's already been sold or completed.",
           });
         }
-        await updateItem(input.id, ctx.user.id, {
+        await updateItem(input.id, ctx.user.id, item.revision, {
           title: input.title,
           description: input.description,
           amount: input.amount,
@@ -467,14 +472,6 @@ export const appRouter = router({
         if (!item)
           throw new PublicError({ code: "NOT_FOUND", message: "Item not found" });
         
-        const textCheck = checkTextModeration(item.title, item.description);
-        if (!textCheck.safe) {
-          throw new PublicError({
-            code: "BAD_REQUEST",
-            message: textCheck.reason || "This item contains restricted keywords and cannot be transacted.",
-          });
-        }
-
         if (ctx.user.id === item.sellerId) {
           throw new PublicError({
             code: "FORBIDDEN",

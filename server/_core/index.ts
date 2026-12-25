@@ -4,7 +4,7 @@ import { cleanPhotos } from "../media";
 import { removePhoto } from "../storage";
 import { logFailure, apiError } from "./errors";
 import express from "express";
-import path from "path";
+import { photos } from "../photoDelivery";
 import { createServer } from "http";
 import net from "net";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
@@ -106,7 +106,7 @@ async function startServer() {
   });
   // Only opt into a known, single trusted ingress that replaces forwarding headers.
   if (process.env.TRUST_SINGLE_PROXY === "true") app.set("trust proxy", 1);
-  app.use(["/api", "/sitemap.xml"], transportLimit);
+  app.use(["/api", "/uploads", "/sitemap.xml"], transportLimit);
   app.get("/api/ready", async (_req, res) => {
     const ok = await databaseReady();
     res.status(ok ? 200 : 503).json({ ok });
@@ -116,7 +116,7 @@ async function startServer() {
   app.use(express.urlencoded({ limit: "1mb", extended: true }));
 
   // Serve uploaded images
-  app.use("/uploads", express.static(path.join(process.cwd(), "uploads")));
+  app.use(photos);
 
   // Image upload endpoint
   app.use(uploadRouter);

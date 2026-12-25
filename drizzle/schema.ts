@@ -68,6 +68,8 @@ export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
 
 export const items = pgTable("items", {
+  revision: integer("revision").notNull().default(0),
+  approvedText: boolean("approvedText").notNull().default(false),
   id: serial("id").primaryKey(),
   sellerId: integer("sellerId")
     .notNull()
@@ -86,6 +88,7 @@ export const items = pgTable("items", {
   return {
     valid: check("items_valid", sql`${table.title} ~ '[^[:space:]]' AND ${table.amount} > 0 AND ${table.amount} <> 'NaN'
       AND char_length(${table.description}) <= 4000 AND (${table.category} IS NULL OR ${table.category} ~ '[^[:space:]]')`),
+    media: index("items_media").on(table.imageUrl),
     statusCreatedAtIdx: index("status_createdAt_idx").on(table.status, table.createdAt),
     sellerIdStatusIdx: index("items_sellerId_status_idx").on(table.sellerId, table.status),
     categoryStatusCreatedAtIdx: index("items_category_status_createdAt_idx").on(table.category, table.status, table.createdAt),
@@ -108,6 +111,7 @@ export const deals = pgTable("deals", {
   status: dealStatusEnum("status").default("OPEN").notNull(),
   buyerConfirmed: integer("buyerConfirmed").default(0).notNull(),
   amount: decimal("amount", { precision: 10, scale: 2 }).notNull(),
+  listingPhoto: text("listingPhoto"),
   upiQrCode: text("upiQrCode"),
   pinHash: varchar("pinHash", { length: 255 }),
   pinEncrypted: varchar("pinEncrypted", { length: 512 }),
@@ -122,6 +126,7 @@ export const deals = pgTable("deals", {
   updatedAt: timestamp("updatedAt").defaultNow().$onUpdate(() => new Date()).notNull(),
 }, (table) => {
   return {
+    media: index("deals_media").on(table.listingPhoto),
     buyerIdStatusIdx: index("deals_buyerId_status_idx").on(table.buyerId, table.status),
     oneInterest: uniqueIndex("interests_once").on(table.itemId, table.buyerId)
       .where(sql`${table.status} <> 'CANCELLED'`),
@@ -222,6 +227,9 @@ export type AdminAction = typeof admin_actions.$inferSelect;
 export type InsertAdminAction = typeof admin_actions.$inferInsert;
 
 export const item_rejections = pgTable("item_rejections", {
+  origin: text("origin").$type<"create" | "edit">(),
+  originalItemId: integer("originalItemId").references(() => items.id),
+  baseRevision: integer("baseRevision"),
   id: serial("id").primaryKey(),
   userId: integer("userId")
     .notNull()
@@ -237,7 +245,12 @@ export const item_rejections = pgTable("item_rejections", {
   status: rejectionStatusEnum("status").default("PENDING").notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().$onUpdate(() => new Date()).notNull(),
-});
+}, t => [
+  index("reviews_media").on(t.imageUrl),
+  check("review_origin",sql`(${t.origin} IS NULL AND ${t.originalItemId} IS NULL AND ${t.baseRevision} IS NULL)
+    OR (${t.origin} IS NOT NULL AND ${t.origin}='create' AND ${t.originalItemId} IS NULL AND ${t.baseRevision} IS NULL)
+    OR (${t.origin} IS NOT NULL AND ${t.origin}='edit' AND ${t.originalItemId} IS NOT NULL AND ${t.baseRevision} IS NOT NULL)`),
+]);
 
 export type ItemRejection = typeof item_rejections.$inferSelect;
 export type InsertItemRejection = typeof item_rejections.$inferInsert;
@@ -249,7 +262,7 @@ export const image_vision_cache = pgTable("image_vision_cache", {
   reason: text("reason"),
   confidenceScores: text("confidenceScores"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
-});
+}, t => [index("vision_cache_age").on(t.createdAt, t.id)]);
 
 export type ImageVisionCache = typeof image_vision_cache.$inferSelect;
 export type InsertImageVisionCache = typeof image_vision_cache.$inferInsert;
@@ -291,6 +304,8 @@ export const mediaAssets = pgTable("media_assets", {
   approved: integer("approved").notNull(),
   reason: text("reason"),
   confidenceScores: text("confidenceScores"),
+  checkedAt: timestamp("checkedAt", {withTimezone:true}),
+  visionPolicy: text("visionPolicy"),
   unusedSince: timestamp("unusedSince", { withTimezone: true }).defaultNow(),
   deleting: integer("deleting").default(0).notNull(),
 }, table => [index("media_cleanup_idx").on(table.unusedSince)]);

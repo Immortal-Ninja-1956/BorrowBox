@@ -37,7 +37,7 @@ export function storageName() {
   if (!isCloudinaryConfigured()) return "local";
   const name = cloudinary.config().cloud_name;
   if (!name) throw new Error("Storage unavailable");
-  return "cloud:" + name;
+  return "authenticated:" + name;
 }
 
 const uploads = path.resolve("uploads");
@@ -50,14 +50,14 @@ export async function uploadFile(bytes: Buffer, id: string) {
     return "/uploads/" + key + ".webp";
   }
   const result = await cloudinary.uploader.upload("data:image/webp;base64," + bytes.toString("base64"), {
-    public_id: "borrowbox/" + key, overwrite: false, timeout: 15000,
+    type: "authenticated", public_id: "borrowbox/" + key, overwrite: false, timeout: 15000,
   });
   const url = new URL(result.secure_url);
   if (result.public_id !== "borrowbox/" + key || url.protocol !== "https:" ||
-      url.hostname !== "res.cloudinary.com" || !url.pathname.endsWith("/borrowbox/" + key + ".webp")) {
+      url.hostname !== "res.cloudinary.com" || !url.pathname.includes("/image/authenticated/") || !url.pathname.endsWith("/borrowbox/" + key + ".webp")) {
     throw new Error("Unexpected storage response");
   }
-  return result.secure_url;
+  return "/uploads/" + key + ".webp";
 }
 
 export async function removePhoto(asset: MediaAsset) {
@@ -70,8 +70,42 @@ export async function removePhoto(asset: MediaAsset) {
     }
     return;
   }
-  if (asset.storage !== storageName()) throw new Error("Storage changed");
-  const options = { invalidate: true, timeout: 15000 };
+  const current = storageName();
+  const legacy = current.startsWith("authenticated:") && asset.storage === current.replace("authenticated:", "cloud:");
+  if (!legacy && asset.storage !== current) throw new Error("Storage changed");
+  const options = { type: legacy ? "upload" : "authenticated", invalidate: true, timeout: 15000 };
   const result = await cloudinary.uploader.destroy("borrowbox/" + key, options);
   if (!["ok", "not found"].includes(result.result)) throw new Error("Deletion incomplete");
+}
+
+// Never redirect the browser to a durable signed origin URL.
+export async function fetchPrivatePhoto(asset: MediaAsset) {
+  if (!asset.storage.startsWith("authenticated:") || asset.storage !== storageName()) {
+    throw new Error("Storage changed");
+  }
+  const key = storageKey(asset.id);
+  const url = new URL(cloudinary.url("borrowbox/" + key + ".webp", {
+    type:"authenticated", secure:true, sign_url:true,
+  }));
+  if (url.origin !== "https://res.cloudinary.com" || !url.pathname.includes("/image/authenticated/")) {
+    throw new Error("Invalid delivery origin");
+  }
+  const response = await fetch(url, {signal:AbortSignal.timeout(10000), redirect:"error"});
+  if (!response.ok || !response.body || response.headers.get("content-type") !== "image/webp") {
+    await response.body?.cancel();
+    throw new Error("Media unavailable");
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      length += value.length;
+      if (length > 5 * 1024 * 1024) throw new Error("Oversized media");
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks);
+  } finally { await reader.cancel(); }
 }

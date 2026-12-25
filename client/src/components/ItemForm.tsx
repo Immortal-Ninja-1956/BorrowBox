@@ -1,3 +1,4 @@
+import { ReviewPhoto } from "@/components/ReviewPhoto";
 import { listingFields } from "@shared/validation";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
@@ -38,34 +39,7 @@ const conditionMetadata = [
   { name: "Poor", desc: "Heavy wear or repairs needed" },
 ] as const;
 
-const BANNED_KEYWORDS = [
-  "maggi",
-  "noodle",
-  "noodles",
-  "kettle",
-  "harmful",
-  "substance",
-  "substances",
-  "weapon",
-  "drug",
-  "drugs",
-  "cigarette",
-  "alcohol",
-  "liquor",
-  "vape",
-  "gun",
-  "knife",
-];
-
-function containsBannedKeywords(text: string | undefined): boolean {
-  if (!text) return false;
-  const lowerText = text.toLowerCase();
-  return BANNED_KEYWORDS.some(keyword => {
-    const regex = new RegExp(`\\b${keyword}\\b`, "i");
-    return regex.test(lowerText);
-  });
-}
-
+// Moderation runs on submission so flagged proposals reach the review queue.
 export interface ItemFormData {
   title: string;
   description: string;
@@ -126,6 +100,7 @@ export default function ItemForm({
     return () => URL.revokeObjectURL(url);
   }, [file]);
   const image = file ? preview : data.imageUrl;
+  const Preview = !file && data.mediaId ? ReviewPhoto : "img";
 
   function update(changes: Partial<ItemFormData>) {
     setData(prev => ({ ...prev, ...changes }));
@@ -168,18 +143,12 @@ export default function ItemForm({
     const issues: Record<string, string> = {};
     if (step === 1) {
       if (!listingFields.shape.title.safeParse(data.title).success) issues.title = "Enter the item name.";
-      else if (containsBannedKeywords(data.title))
-        issues.title =
-          "The title contains a restricted item. Check the campus rules.";
       if (!listingFields.shape.amount.safeParse(data.amount).success)
         issues.amount =
           "Enter ₹0.01 to ₹9,99,99,999.99 with up to two decimal places.";
     }
     if (step === 2) {
       if (!data.description.trim()) issues.description = "Describe your item.";
-      else if (containsBannedKeywords(data.description))
-        issues.description =
-          "The description mentions a restricted item. Check the campus rules.";
     }
     const first = Object.keys(issues)[0];
     if (first) {
@@ -416,7 +385,7 @@ export default function ItemForm({
               />
               {image ? (
                 <div className="rounded-xl border bg-muted p-3">
-                  <img
+                  <Preview key={image}
                     className="mx-auto max-h-64 rounded-lg object-contain"
                     alt={data.title}
                     src={image}
@@ -475,7 +444,7 @@ export default function ItemForm({
         {step === 3 && (
           <div className="space-y-3 [overflow-wrap:anywhere]">
             {image && (
-              <img
+              <Preview key={image}
                 className="max-h-72 w-full rounded-lg bg-muted object-contain"
                 alt={data.title}
                 src={image}

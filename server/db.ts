@@ -1,4 +1,7 @@
-import { holdPhoto, holdReviewPhoto } from "./media";
+import { listingFields } from "../shared/validation";
+import { isAllowedEmail } from "./_core/identity";
+import { checkTextModeration } from "./moderation";
+import { holdPhoto } from "./media";
 import { PublicError, logFailure } from "./_core/errors";
 import { eq, desc, and, or, sql, like, ilike, asc, lt, ne, inArray, isNull, gte, lte } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -110,10 +113,10 @@ export async function revokeSession(sessionHash: string) {
 }
 
 async function lockActiveUsers(tx: Transaction, ...ids: number[]) {
-  const active = await tx.select({ id: users.id }).from(users)
-    .where(and(inArray(users.id, ids), isNull(users.deletedAt)))
+  const active = await tx.select({ id: users.id, email: users.email, verified: users.isEmailVerified, subject: users.providerId }).from(users)
+    .where(and(inArray(users.id, ids), isNull(users.deletedAt), eq(users.isBanned, 0)))
     .orderBy(users.id).for("share");
-  if (active.length !== new Set(ids).size) conflict("Account no longer available.");
+  if (active.length !== new Set(ids).size || active.some(u => !u.subject || !u.verified || !isAllowedEmail(u.email))) conflict("Account no longer available.");
 }
 
 export async function getUserById(userId: number) {
@@ -301,7 +304,7 @@ export async function getPagedItems(options: {
 }
 
 export async function updateItem(
-  itemId: number, owner: number,
+  itemId: number, owner: number, revision: number,
   data: {
     title?: string;
     description?: string;
@@ -322,10 +325,14 @@ export async function updateItem(
   if (data.condition !== undefined) updateData.condition = data.condition;
   if (Object.keys(updateData).length === 0) return;
   return db.transaction(async tx => {
+    await lockActiveUsers(tx, owner);
     const [item] = await tx.select().from(items).where(and(
       eq(items.id, itemId), eq(items.sellerId, owner), isNull(items.deletedAt),
     )).for("update");
-    if (!item || item.status !== "OPEN") conflict("Listing is no longer editable.");
+    if (!item || item.status !== "OPEN" || item.revision !== revision) conflict("Listing is no longer editable.");
+    updateData.revision = item.revision + 1;
+    if ((data.title !== undefined && data.title !== item.title) ||
+        (data.description !== undefined && data.description !== item.description)) updateData.approvedText = false;
     if (data.imageUrl && data.imageUrl !== item.imageUrl) await holdPhoto(tx, owner, data.imageUrl);
     await tx.update(items).set(updateData).where(eq(items.id, itemId));
   });
@@ -379,6 +386,7 @@ async function expireInTransaction(db: Transaction) {
     });
   }
   await db.delete(revoked_tokens).where(lt(revoked_tokens.expiresAt, now));
+  await pruneVision(db);
 }
 
 export async function createDeal(data: {
@@ -399,11 +407,14 @@ export async function createDeal(data: {
         item.amount !== formattedAmount || data.buyerId === item.sellerId) {
       conflict("This listing has changed or is no longer open.");
     }
+    if (!item.approvedText && !checkTextModeration(item.title, item.description).safe) {
+      conflict("This listing needs moderator review.");
+    }
     const [winner] = await tx.select({ id: deals.id }).from(deals)
       .where(and(eq(deals.itemId, item.id), eq(deals.status, "PAID"))).limit(1);
     if (winner) conflict("This listing has already been sold.");
     const [result] = await tx.insert(deals).values({
-      ...data, amount: item.amount, status: "OPEN",
+      ...data, amount: item.amount, status: "OPEN", listingPhoto: item.imageUrl,
     }).onConflictDoNothing().returning({ id: deals.id });
     if (!result) conflict("Already expressed interest in this listing.");
     return result.id;
@@ -1148,7 +1159,13 @@ export async function createItemRejection(data: InsertItemRejection) {
   if (!db) throw new Error("Database not available");
   return db.transaction(async tx => {
     await lockActiveUsers(tx, data.userId);
-    if (data.imageUrl) await holdPhoto(tx, data.userId, data.imageUrl, true);
+    let original: Item | undefined;
+    if (data.origin === "edit" && data.originalItemId) {
+      original = await lockListing(tx, data.originalItemId);
+      if (original.sellerId !== data.userId || original.deletedAt || original.status !== "OPEN" ||
+          original.revision !== data.baseRevision) conflict("Listing changed.");
+    }
+    if (data.imageUrl && data.imageUrl !== original?.imageUrl) await holdPhoto(tx, data.userId, data.imageUrl, true);
     const [result] = await tx.insert(item_rejections).values(data).returning({ insertId: item_rejections.id });
     return result.insertId;
   });
@@ -1163,6 +1180,8 @@ export async function getAllItemRejectionsAdmin() {
     .select({
       id: item_rejections.id,
       userId: item_rejections.userId,
+      origin: item_rejections.origin,
+      originalItemId: item_rejections.originalItemId,
       title: item_rejections.title,
       description: item_rejections.description,
       amount: item_rejections.amount,
@@ -1207,23 +1226,29 @@ export async function approveRejectionAndCreateItem(rejectionId: number, adminId
     if (rejection.status !== "PENDING" || rejection.userId === adminId) conflict("Not eligible for approval.");
 
     await lockActiveUsers(tx, rejection.userId);
-    if (rejection.imageUrl) await holdReviewPhoto(tx, rejection.userId, rejection.imageUrl);
-    const itemAmount = rejection.amount ? parseCurrencyAmount(rejection.amount) : "0.00";
-
-    // 1. Create item in marketplace with original seller data
-    const [newItem] = await tx
-      .insert(items)
-      .values({
-        sellerId: rejection.userId,
-        title: rejection.title,
-        description: rejection.description,
-        amount: itemAmount as any,
-        imageUrl: rejection.imageUrl,
-        category: rejection.category,
-        condition: (rejection.condition as any) || "Good",
-        status: "OPEN",
-      })
-      .returning({ insertId: items.id });
+    if (!rejection.origin) conflict("Legacy review has no provenance. Request a new submission.");
+    const validated = listingFields.safeParse({
+      ...rejection, category: rejection.category ?? undefined, description: rejection.description ?? undefined,
+    });
+    if (!validated.success) conflict("Invalid listing. Request a new submission.");
+    const fields = {
+      ...validated.data, description: rejection.description, category: rejection.category,
+      imageUrl: rejection.imageUrl, approvedText: true,
+    };
+    let itemId: number;
+    if (rejection.origin === "edit") {
+      if (!rejection.originalItemId) conflict("Missing original listing.");
+      const original = await lockListing(tx, rejection.originalItemId);
+      if (original.deletedAt || original.status !== "OPEN" || original.sellerId !== rejection.userId ||
+          original.revision !== rejection.baseRevision) conflict("Original listing has changed.");
+      if (fields.imageUrl && fields.imageUrl !== original.imageUrl) await holdPhoto(tx, rejection.userId, fields.imageUrl, true);
+      itemId = original.id;
+      await tx.update(items).set({ ...fields, revision: original.revision + 1 }).where(eq(items.id, itemId));
+    } else {
+      if (fields.imageUrl) await holdPhoto(tx, rejection.userId, fields.imageUrl, true);
+      const [created] = await tx.insert(items).values({ ...fields, sellerId: rejection.userId }).returning({id:items.id});
+      itemId = created.id;
+    }
 
     // 2. Mark rejection status as APPROVED
     await tx
@@ -1235,11 +1260,11 @@ export async function approveRejectionAndCreateItem(rejectionId: number, adminId
     await tx.insert(admin_actions).values({
       adminId,
       action: "APPROVE_REJECTED_ITEM",
-      targetId: newItem.insertId,
+      targetId: itemId,
       details: `Approved false rejection ID ${rejectionId} for seller ID ${rejection.userId}`,
     });
 
-    return newItem.insertId;
+    return itemId;
   });
 }
 
@@ -1252,7 +1277,8 @@ export async function getVisionCacheByHash(imageHash: string) {
   const result = await db
     .select()
     .from(image_vision_cache)
-    .where(eq(image_vision_cache.imageHash, imageHash))
+    .where(and(eq(image_vision_cache.imageHash, imageHash),
+      sql`${image_vision_cache.createdAt} > now() - interval '24 hours'`))
     .limit(1);
 
   return result.length > 0 ? result[0] : null;
@@ -1260,16 +1286,19 @@ export async function getVisionCacheByHash(imageHash: string) {
 
 export async function saveVisionCacheByHash(data: InsertImageVisionCache) {
   const db = await getDb();
-  if (!db) return;
+  await db.transaction(async tx => {
+    // Serialize eviction across workers without locking the provider call.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(99887767)`);
+    await tx.insert(image_vision_cache).values(data).onConflictDoUpdate({
+      target: image_vision_cache.imageHash, set: {...data, createdAt: sql`now()`},
+    });
+    await pruneVision(tx);
+  });
+}
 
-  try {
-    await db
-      .insert(image_vision_cache)
-      .values(data)
-      .onConflictDoNothing();
-  } catch (err) {
-    logFailure("Database");
-  }
+async function pruneVision(tx: Transaction) {
+  await tx.execute(sql`DELETE FROM image_vision_cache WHERE "createdAt" <= now() - interval '24 hours'
+    OR id IN (SELECT id FROM image_vision_cache ORDER BY "createdAt" DESC, id DESC OFFSET 4096)`);
 }
 
 // ─── Deal Events (Dispute Forensics) ──────────────────────────────────────────

@@ -225,14 +225,14 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     const profile = () => f.buy.user.getPublicProfileById({userId});
     const stored = async () => (await sql`SELECT "trustScore" AS score FROM users WHERE id=${userId}`)[0].score;
     expect(await stored()).toBeNull();
-    expect((await profile()).trustScore).toEqual({averageRating:null,trustScore:null,totalReviews:0});
+    expect((await profile())?.trustScore).toEqual({averageRating:null,trustScore:null,totalReviews:0});
     const category = randomUUID();
     const price = () => f.buy.items.getPriceSuggestion({category});
     await f.sell.items.update({id:f.itemId,category, amount:"900.00"});
     await f.deliver();
-    expect((await profile()).completedDealsCount).toBe(0);
+    expect((await profile())?.completedDealsCount).toBe(0);
     await f.buy.deals.confirmDelivery(f.key);
-    expect((await profile()).completedDealsCount).toBe(0);
+    expect((await profile())?.completedDealsCount).toBe(0);
     await f.buy.deals.markPaid(f.key);
     await sql`INSERT INTO deals ("itemId","sellerId","buyerId",amount,status)
       VALUES (${f.itemId},${userId},${f.buyer.id},1,'CANCELLED'),(${f.itemId},${userId},${f.buyer.id},10000,'CANCELLED')`;
@@ -246,7 +246,7 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     await Promise.all([f.buy.reviews.create({...f.key,rating:2}), f.buy.reviews.create({...key,rating:5}),
       f.third.admin.recomputeTrustScores()]);
     expect(await stored()).toBe("3.50");
-    expect(await profile()).toMatchObject({completedDealsCount:2,trustScore:{totalReviews:2,averageRating:"3.5",trustScore:"3.50"}});
+    expect(await profile())?.toMatchObject({completedDealsCount:2,trustScore:{totalReviews:2,averageRating:"3.5",trustScore:"3.50"}});
     expect(await price()).toMatchObject({sampleCount:2,suggestedPrice:"150.26",minPrice:"150.25",maxPrice:"150.26"});
     await sql`UPDATE users SET "trustScore"=1 WHERE id=${userId}`;
     await f.third.admin.recomputeTrustScores();
@@ -280,12 +280,97 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     expect(await sql`SELECT id FROM admin_actions WHERE action='REOPEN_DEAL' AND "targetId"=${f.dealId}`).toHaveLength(1);
   });
 
+  it("applies reviewed edits once in place and scopes overrides to unchanged text", async () => {
+    const f = await fixture();
+    const id = f.itemId;
+    const own = await photo(f.seller.id);
+    await f.sell.items.update({id,mediaId:own.mediaId});
+    await expect(f.sell.items.update({id,title:"History of alcohol regulation"})).rejects.toThrow();
+    const [r] = await sql`SELECT * FROM item_rejections WHERE "userId"=${f.seller.id}`;
+    expect(r).toMatchObject({origin:"edit",originalItemId:id,imageUrl:own.imageUrl});
+    const rejectionId = r.id;
+    await expect(f.third.admin.updateRejectionStatus({rejectionId,status:"APPROVED" as never})).rejects.toThrow();
+    const approve = () => f.third.admin.approveRejection({rejectionId});
+    const results = await Promise.allSettled([approve(),approve()]);
+    expect(results.filter(r=>r.status==="fulfilled")).toEqual([{status:"fulfilled",value:{success:true,itemId:id}}]);
+    expect(await f.item()).toMatchObject({title:r.title,approvedText:true,imageUrl:own.imageUrl});
+    expect(await sql`SELECT id FROM items WHERE "sellerId"=${f.seller.id}`).toHaveLength(1);
+    await f.sell.items.update({id,amount:"100"});
+    await f.third.deals.create({itemId:id});
+    await expect(f.sell.items.update({id,description:"kettle"})).rejects.toThrow();
+    await f.sell.items.update({id,title:"Numerical Methods"});
+    expect((await f.item()).approvedText).toBe(false);
+    await f.buy.deals.cancel(f.key);
+    await f.buy.deals.create({itemId:id});
+    await expect(f.third.admin.updateRejectionStatus({rejectionId,status:"DISMISSED"})).rejects.toThrow();
+  });
+
+  it("refuses stale, legacy, dismissed and ineligible publications and rolls back failed approval", async () => {
+    const f = await fixture();
+    const id = f.itemId;
+    const admin = f.third.admin;
+    const approve = (rejectionId: number) => admin.approveRejection({rejectionId});
+    await expect(f.sell.items.update({id,title:"Kettle"})).rejects.toThrow();
+    await f.sell.items.update({id,title:"Drum kit"});
+    await expect(f.sell.items.create({title:"Kettle",amount:"10"})).rejects.toThrow();
+    const [edit,create] = await sql`SELECT * FROM item_rejections WHERE "userId"=${f.seller.id} ORDER BY id`;
+    await expect(approve(edit.id)).rejects.toThrow();
+    const [legacy] = await sql`INSERT INTO item_rejections ("userId",title,reason,amount)
+      VALUES (${f.seller.id},'Book','legacy',10) RETURNING id`;
+    await expect(approve(legacy.id)).rejects.toThrow();
+    await admin.banUser({userId:f.seller.id,isBanned:1});
+    await expect(approve(create.id)).rejects.toThrow();
+    await admin.banUser({userId:f.seller.id,isBanned:0});
+    await sql`UPDATE users SET "isEmailVerified"=0 WHERE id=${f.seller.id}`;
+    await expect(approve(create.id)).rejects.toThrow();
+    await sql`UPDATE users SET "isEmailVerified"=1 WHERE id=${f.seller.id}`;
+    await sql`ALTER TABLE admin_actions ADD CONSTRAINT fail_approval CHECK(false) NOT VALID`;
+    try { await expect(approve(create.id)).rejects.toThrow(); }
+    finally { await sql`ALTER TABLE admin_actions DROP CONSTRAINT fail_approval`; }
+    expect(await sql`SELECT id FROM items WHERE "sellerId"=${f.seller.id}`).toHaveLength(1);
+    await admin.updateRejectionStatus({rejectionId:create.id,status:"DISMISSED"});
+    await expect(approve(create.id)).rejects.toThrow();
+    expect((await f.item()).title).toBe("Drum kit");
+  });
+
+  it("ignores stale persistent vision verdicts and bounds concurrent inserts", async () => {
+    const cache = await import("./db");
+    await sql`INSERT INTO image_vision_cache ("imageHash",safe,"createdAt") VALUES ('old',1,now()-interval '2 days')`;
+    expect(await cache.getVisionCacheByHash("old")).toBeNull();
+    await sql`INSERT INTO image_vision_cache ("imageHash",safe) SELECT md5(i::text),0 FROM generate_series(1,4097) i`;
+    await Promise.all(["first","second"].map(imageHash=>cache.saveVisionCacheByHash({imageHash,safe:1})));
+    expect((await sql`SELECT count(*)::int n FROM image_vision_cache`)[0].n).toBe(4096);
+    expect((await cache.getVisionCacheByHash("second"))?.safe).toBe(1);
+  });
+
+  it("requires current checks on reuse and retains private evidence after replacement", async () => {
+    const f = await fixture();
+    const asset = await photo(f.seller.id);
+    const {itemId} = await f.sell.items.create({title:"Book",amount:"5",mediaId:asset.mediaId});
+    const {dealId} = await f.buy.deals.create({itemId});
+    await f.sell.items.update({id:itemId,imageUrl:""});
+    await sql`UPDATE media_assets SET "unusedSince"=now()-interval '2 days',"visionPolicy"='obsolete' WHERE id=${asset.mediaId}`;
+    await expect(f.sell.items.create({title:"Book",amount:"5",mediaId:asset.mediaId})).rejects.toThrow();
+    const remove = vi.fn();
+    await cleanPhotos(drizzle(sql),remove);
+    expect(remove.mock.calls.some(([row])=>row.id===asset.mediaId)).toBe(false);
+    expect((await sql`SELECT "listingPhoto" FROM deals WHERE id=${dealId}`)[0].listingPhoto).toBe(asset.imageUrl);
+    const unused = await photo(f.seller.id);
+    const retired = await f.sell.items.create({title:"Book",amount:"5",mediaId:unused.mediaId});
+    await f.sell.items.delete({id:retired.itemId});
+    await cleanPhotos(drizzle(sql),remove);
+    expect(remove.mock.calls.some(([row])=>row.id===unused.mediaId)).toBe(false);
+    await sql`UPDATE media_assets SET "unusedSince"=now()-interval '25 hours' WHERE id=${unused.mediaId}`;
+    await cleanPhotos(drizzle(sql),remove);
+    expect(remove.mock.calls.some(([row])=>row.id===unused.mediaId)).toBe(true);
+  });
+
   async function fixture() {
     const [seller, buyer, other] = await sql`
-      INSERT INTO users (name,email,"upiId","upiName",role) VALUES
-      ('Seller', ${randomUUID()}, 'test@upi', 'Seller', 'user'),
-      ('Buyer', ${randomUUID()}, null, null, 'user'),
-      ('Other', ${randomUUID()}, null, null, 'admin') RETURNING *`;
+      INSERT INTO users (name,email,"upiId","upiName",role,"providerId","isEmailVerified") VALUES
+      ('Seller', ${randomUUID()+'@vitstudent.ac.in'}, 'test@upi', 'Seller', 'user',${randomUUID()},1),
+      ('Buyer', ${randomUUID()+'@vitstudent.ac.in'}, null, null, 'user',${randomUUID()},1),
+      ('Other', ${randomUUID()+'@vitstudent.ac.in'}, null, null, 'admin',${randomUUID()},1) RETURNING *`;
     const caller = (user: postgres.Row) => appRouter.createCaller({ user } as TrpcContext);
     const sell = caller(seller);
     const buy = caller(buyer);
@@ -497,7 +582,7 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
   });
 
   it("takes a multipart upload through persistence, listing attachment, removal and cleanup", async () => {
-    const { buy, buyer } = await fixture();
+    const { buy, buyer, seller, other } = await fixture();
     const { default: express } = await import("express");
     const { default: sharp } = await import("sharp");
     const { mkdtemp, readFile, rmdir } = await import("node:fs/promises");
@@ -513,10 +598,11 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     process.env.CLOUDINARY_CLOUD_NAME = "";
     const cwd = vi.spyOn(process, "cwd").mockReturnValue(dir);
     const store = await import("./storage");
+    const { photos } = await import("./photoDelivery");
     cwd.mockRestore();
 
     const { uploadRouter } = await import("./upload");
-    const app = express().use(uploadRouter);
+    const app = express().use(photos).use(uploadRouter);
     const server = app.listen(0, "127.0.0.1");
     await new Promise<void>(resolve => server.once("listening", resolve));
     try {
@@ -531,9 +617,31 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
       expect(imageUrl).toBe("/uploads/bb_" + mediaId + ".webp");
       const filename = join(dir, imageUrl);
       expect(await readFile(filename)).toEqual(vision.mock.calls[0][0]);
+      const get = async (actor: postgres.Row | null) => {
+        auth.mockResolvedValue(actor as never);
+        const response = await fetch("http://127.0.0.1:" + address.port + imageUrl);
+        expect(response.headers.get("cache-control")).toContain("no-store");
+        const content = Buffer.from(await response.arrayBuffer());
+        if (response.ok) expect(content).toEqual(vision.mock.calls[0][0]);
+        return response.status;
+      };
+      expect(await get(null)).toBe(404);
+      expect(await get(seller)).toBe(404);
+      expect(await get(other)).toBe(404);
+      expect(await get(buyer)).toBe(200);
+      await expect(buy.items.create({title:"Kettle", amount:"5", mediaId})).rejects.toThrow();
+      expect(await get(other)).toBe(200);
+      expect(await get(null)).toBe(404);
+      expect(await get(seller)).toBe(404);
+      const [row] = await sql`SELECT id FROM item_rejections WHERE "imageUrl"=${imageUrl}`;
+      const admin = appRouter.createCaller({user:other} as TrpcContext);
+      await admin.admin.updateRejectionStatus({rejectionId:row.id,status:"DISMISSED"});
+      expect(await get(other)).toBe(404);
       const {itemId} = await buy.items.create({title:"Book", amount:"5", mediaId});
+      expect(await get(null)).toBe(200);
       expect((await buy.items.getById({id:itemId}))?.imageUrl).toBe(imageUrl);
       await buy.items.update({id:itemId, imageUrl:""});
+      expect(await get(null)).toBe(404);
       await cleanPhotos(drizzle(sql), store.removePhoto);
       await sql`UPDATE media_assets SET "unusedSince"=now()-interval '25 hours' WHERE id=${mediaId}`;
       await cleanPhotos(drizzle(sql), store.removePhoto);

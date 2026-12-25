@@ -64,6 +64,13 @@
       "when": 1798170000008,
       "tag": "0008_validation_reputation",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798170000009,
+      "tag": "0009_publication_review",
+      "breakpoints": true
     }
   ]
 }

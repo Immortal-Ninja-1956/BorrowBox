@@ -1,3 +1,4 @@
+import { ReviewPhoto } from "@/components/ReviewPhoto";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
 import { Redirect } from "wouter";
@@ -93,7 +94,7 @@ export default function AdminDashboard() {
   const approveRejectionMutation = trpc.admin.approveRejection.useMutation({
     onSuccess: () => {
       toast.success(
-        "False rejection approved and item created on marketplace!"
+        "Listing approved."
       );
       refetchRejections();
       refetchAuditLogs();
@@ -537,7 +538,7 @@ export default function AdminDashboard() {
                             <TableCell>
                               <div className="flex items-center gap-3">
                                 {rej.imageUrl && (
-                                  <img
+                                  <ReviewPhoto key={rej.imageUrl}
                                     src={rej.imageUrl}
                                     alt={rej.title}
                                     className="w-12 h-12 object-cover rounded border"
@@ -625,11 +626,11 @@ export default function AdminDashboard() {
                                       })
                                     }
                                     disabled={
-                                      approveRejectionMutation.isPending
+                                      !rej.origin || approveRejectionMutation.isPending
                                     }
                                     className="h-8 text-xs border-green-600 text-green-600 hover:bg-green-50"
                                   >
-                                    Approve Listing
+                                    {rej.origin === "edit" ? `Approve edit #${rej.originalItemId}` : rej.origin ? "Approve listing" : "Resubmit required"}
                                   </Button>
                                   <Button
                                     variant="ghost"

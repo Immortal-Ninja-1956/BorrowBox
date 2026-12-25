@@ -28,7 +28,14 @@ if (hasCredentials) {
 }
 
 // In-memory hash cache for ultra-fast deduplication
-const visionMemoryCache = new Map<string, VisionSafetyResult>();
+const visionMemoryCache = new Map<string, { value: VisionSafetyResult; expires: number }>();
+const checking = new Map<string, Promise<VisionSafetyResult>>();
+// Bump on any policy, model or threshold change. Legacy hashes cannot hit.
+import { visionPolicy as policy, verdictLifetime as ttl } from "./media";
+function remember(key: string, value: VisionSafetyResult, checkedAt = Date.now()) {
+  if (visionMemoryCache.size >= 256) visionMemoryCache.delete(visionMemoryCache.keys().next().value!);
+  visionMemoryCache.set(key, { value, expires: Math.min(checkedAt + ttl, Date.now() + 15 * 60 * 1000) });
+}
 
 export interface VisionSafetyResult {
   safe: boolean;
@@ -126,26 +133,31 @@ export async function checkImageSafety(
     return { safe: false, unavailable: true, reason: "Our photo checker is taking a quick break. Give it a minute and try uploading again!" };
   }
 
+  const imageHash = crypto.createHash("sha256").update(policy).update(imageBuffer).digest("hex");
+  const cached = visionMemoryCache.get(imageHash);
+  if (cached && cached.expires > Date.now()) return cached.value;
+  visionMemoryCache.delete(imageHash);
+  const pending = checking.get(imageHash);
+  if (pending) return pending;
+  if (checking.size >= 8) return {safe:false,unavailable:true};
+  const work = inspectImage(imageBuffer, imageHash).finally(() => checking.delete(imageHash));
+  checking.set(imageHash, work);
+  return work;
+}
+
+async function inspectImage(imageBuffer: Buffer, imageHash: string): Promise<VisionSafetyResult> {
   try {
-    // ── HASH DEDUPLICATION CACHE CHECK ───────────────────────────────────────
-    const imageHash = crypto.createHash("sha256").update(imageBuffer).digest("hex");
-
-    // 1. Check in-memory map cache
-    if (visionMemoryCache.has(imageHash)) {
-      return visionMemoryCache.get(imageHash)!;
-    }
-
     // 2. Check persistent DB cache
     try {
       const dbCached = await getVisionCacheByHash(imageHash);
-      if (dbCached) {
+      if (dbCached && dbCached.createdAt.getTime() > Date.now() - ttl) {
 
         const result: VisionSafetyResult = {
           safe: dbCached.safe === 1,
           reason: dbCached.reason || undefined,
           confidenceScores: dbCached.confidenceScores ? JSON.parse(dbCached.confidenceScores) : undefined,
         };
-        visionMemoryCache.set(imageHash, result);
+        remember(imageHash, result, dbCached.createdAt.getTime());
         return result;
       }
     } catch (err) {
@@ -185,9 +197,9 @@ export async function checkImageSafety(
       };
 
       // Store in memory
-      visionMemoryCache.set(imageHash, fullResult);
+      remember(imageHash, fullResult);
 
-      // Store in DB asynchronously
+      // Bound the database cache in the same commit as the write.
       try {
         await saveVisionCacheByHash({
           imageHash,
@@ -254,7 +266,8 @@ export async function checkImageSafety(
     if (textAnnotations && textAnnotations.length > 0) {
       const extractedText = (textAnnotations[0].description ?? "").toLowerCase();
       const bannedWords = ["drug", "cocaine", "heroin", "cannabis", "weed", "meth", "weapon", "gun", "pistol", "rifle", "explosive"];
-      if (bannedWords.some(w => extractedText.includes(w))) {
+      if (bannedWords.some(w => new RegExp(`\\b${w}(?:s|es)?\\b`, "i").test(extractedText)) ||
+          /methamphetamine|handgun|shotgun|gunpowder/i.test(extractedText)) {
         return await helperCacheAndReturn({ safe: false, reason: "Your photo contains text mentioning something not allowed on campus. Please use a clean item photo with no banned words." });
       }
       const wordCount = extractedText.split(/\s+/).filter(Boolean).length;

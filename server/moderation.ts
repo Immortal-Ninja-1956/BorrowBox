@@ -51,7 +51,8 @@ export const BANNED_KEYWORDS: string[] = [
   // Weapons & Dangerous Objects
   "weapon",
   "weapons",
-  "gun",
+  "gun", "guns", "handgun", "shotgun", "gunpowder", "machinegun", "airgun",
+  "methamphetamine", "methadone", "vaping", "vapes", "explosive",
   "pistol",
   "rifle",
   "knife",
@@ -87,7 +88,7 @@ const LEET_MAP: Record<string, string> = {
 export function normalizeText(rawText: string): { normalized: string; stripped: string } {
   if (!rawText) return { normalized: "", stripped: "" };
 
-  const lower = rawText.toLowerCase();
+  const lower = rawText.normalize("NFKC").toLowerCase();
 
   // 1. Map leetspeak characters to standard alphabet
   let mapped = "";
@@ -167,8 +168,7 @@ export function checkTextModeration(
   for (const { normalized: normToken, stripped: cleanToken } of normalizedTokens) {
     if (!cleanToken || cleanToken.length < 3) continue;
 
-    for (const keyword of BANNED_KEYWORDS) {
-      const { stripped: cleanKeyword } = normalizeText(keyword);
+    for (const [keyword, , cleanKeyword] of boundaryPatterns) {
       if (cleanKeyword.length < 3) continue;
 
       // Exact match or token equals clean keyword (e.g. "w33d" -> "weed", "v@pe" -> "vape")
@@ -197,42 +197,22 @@ export function checkTextModeration(
     }
   }
 
-  // 2. Symbol-Separated Obfuscation Check (e.g. "w-e-e-d", "k.e.t.t.l.e", "v.a.p.e")
-  for (const keyword of BANNED_KEYWORDS) {
-    const { stripped: cleanKeyword } = normalizeText(keyword);
-    if (cleanKeyword.length < 3) continue;
-
-    const symbolStripped = normalizeText(combinedText.replace(/[\s\-_.\/\\,#@!$%^&*()]+/g, "")).stripped;
-    if (symbolStripped.includes(cleanKeyword)) {
-      const regexPattern = cleanKeyword.split("").join("[\\s\\-_.\/\\\\,#@!$%^&*()]*");
-      const regex = new RegExp(regexPattern, "i");
-      if (regex.test(normalized)) {
-        return {
-          safe: false,
-          reason: `Heads up! Your listing mentions "${keyword}", which isn't allowed on BorrowBox. Please remove it and try again.`,
-          flaggedKeyword: keyword,
-        };
-      }
-    }
-  }
-
-  // 3. Spaced Single-Character Obfuscation Check (e.g., "w e e d", "v a p e")
-  const singleCharJoined = rawTokens
-    .filter((t) => t.length === 1)
-    .join("");
-  if (singleCharJoined.length >= 3) {
-    const { stripped: joinedStripped } = normalizeText(singleCharJoined);
-    for (const keyword of BANNED_KEYWORDS) {
-      const { stripped: cleanKeyword } = normalizeText(keyword);
-      if (cleanKeyword.length >= 3 && joinedStripped.includes(cleanKeyword)) {
-        return {
-          safe: false,
-          reason: `Heads up! Your listing mentions "${keyword}", which isn't allowed on BorrowBox. Please remove it and try again.`,
-          flaggedKeyword: keyword,
-        };
-      }
+  // Match whole words and split spellings. A match inside "methods" or
+  // spanning unrelated words is not an independent mention of "meth".
+  for (const [keyword, pattern] of boundaryPatterns) {
+    if (pattern.test(normalized) || pattern.test(combinedText.toLowerCase())) {
+      return {
+        safe: false, flaggedKeyword: keyword,
+        reason: `Your listing mentions "${keyword}", which is restricted on campus.`,
+      };
     }
   }
 
   return { safe: true };
 }
+
+const boundaryPatterns = BANNED_KEYWORDS.map(keyword => {
+  const { stripped } = normalizeText(keyword);
+  const spelling = stripped.split("").join("[^a-z0-9]*");
+  return [keyword, new RegExp(`(?:^|[^a-z])${spelling}(?:s|es)?(?:$|[^a-z])`, "i"), stripped] as const;
+});

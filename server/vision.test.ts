@@ -39,3 +39,21 @@ it("moderates bounded bytes with a deadline and fails closed on incomplete or fa
   expect(network).not.toHaveBeenCalled();
   expect(JSON.stringify(log.mock.calls)).not.toContain("private fixture");
 });
+
+it("coalesces requests, evicts old entries and refreshes expired decisions", async () => {
+  annotate.mockReset();
+  for (const key of ["GOOGLE_CLIENT_EMAIL","GOOGLE_PRIVATE_KEY","GOOGLE_PROJECT_ID"]) vi.stubEnv(key, randomUUID());
+  const { checkImageSafety } = await import("./vision");
+  annotate.mockResolvedValue([{ safeSearchAnnotation:{adult:"VERY_UNLIKELY"}, labelAnnotations:[{description:"book",score:0.9}],
+    textAnnotations:[{description:"Numerical Methods"}] }]);
+  const bytes = Buffer.from("book");
+  expect((await Promise.all([checkImageSafety(bytes),checkImageSafety(bytes)])).every(x=>x.safe)).toBe(true);
+  expect(annotate).toHaveBeenCalledTimes(1);
+  for(let i=0;i<256;i++) await checkImageSafety(Buffer.from(String(i)));
+  await checkImageSafety(bytes);
+  expect(annotate).toHaveBeenCalledTimes(258);
+  const now = Date.now();
+  vi.spyOn(Date,"now").mockReturnValue(now + 16*60*1000);
+  annotate.mockResolvedValueOnce([{safeSearchAnnotation:{adult:"LIKELY"}}]);
+  expect((await checkImageSafety(bytes)).safe).toBe(false);
+});

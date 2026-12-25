@@ -66,3 +66,10 @@ describe("Text Moderation Engine", () => {
     });
   });
 });
+
+it.each(["Numerical Methods","Drum kit","Engineering Mathematics","Computer science workbook","Guitar strings","Drumsticks"])("allows %s", title => {
+  expect(checkTextModeration(title).safe).toBe(true);
+});
+it.each(["m e t h","w.e.e.d","pistol","rum!","handgun","methamphetamine","w33d","guns","v-a-p-e","cocaine"])("blocks %s", title => {
+  expect(checkTextModeration(title).safe).toBe(false);
+});
