@@ -12,7 +12,8 @@ import { appRouter } from "../routers";
 import { createContext } from "./context";
 import { serveStatic } from "./static";
 import { uploadRouter } from "../upload";
-import { transportLimit, failedAuthLimit, clearExpiredLimits } from "./limiter";
+import { probeLimit, transportLimit, failedAuthLimit, clearExpiredLimits } from "./limiter";
+import { checkSchema } from "../schemaCheck";
 import helmet from "helmet";
 import cors from "cors";
 import { runDistributedGuardedCleanupJob, getDb, databaseReady, closeDbConnection } from "../db";
@@ -39,6 +40,7 @@ export async function startServer(port: number) {
   server.headersTimeout = 15000;
   server.setTimeout(90000);
   let stopping = false;
+  await checkSchema();
   await checkStoredSecrets("startup");
 
   // Configure CORS policy
@@ -89,14 +91,14 @@ export async function startServer(port: number) {
   });
   // Only opt into a known, single trusted ingress that replaces forwarding headers.
   if (process.env.TRUST_SINGLE_PROXY === "true") app.set("trust proxy", 1);
-  app.use(["/api", "/uploads", "/sitemap.xml", "/sitemaps"], transportLimit);
-  app.get("/api/live", (_req, res) => {
+  app.get("/api/live", probeLimit, (_req, res) => {
     res.set("Cache-Control", "no-store").status(stopping ? 503 : 200).json({ ok: !stopping });
   });
-  app.get("/api/ready", async (_req, res) => {
+  app.get("/api/ready", probeLimit, async (_req, res) => {
     const ok = !stopping && await databaseReady() && !stopping;
     res.status(ok ? 200 : 503).json({ ok });
   });
+  app.use(["/api", "/uploads", "/sitemap.xml", "/sitemaps"], transportLimit);
   app.use("/api", failedAuthLimit);
   app.use(express.json({ limit: "1mb" }));
   app.use(express.urlencoded({ limit: "1mb", extended: true }));

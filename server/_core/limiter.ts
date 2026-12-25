@@ -7,14 +7,19 @@ import { getDb } from "../db";
 
 // A coarse, per-process guard before parsing bodies or calling the identity
 // provider. Campus NATs share this ceiling, never an authenticated quota.
-export const transportLimit = rateLimit({
+function networkLimit() {
+  return rateLimit({
   windowMs: 60_000,
   limit: 1800,
   standardHeaders: "draft-7",
   legacyHeaders: false,
   keyGenerator: req => ipKeyGenerator(req.ip ?? req.socket.remoteAddress ?? "unknown"),
   message: { error: "Too many requests from this network. Retry in a minute." },
-});
+  });
+}
+
+export const transportLimit = networkLimit();
+export const probeLimit = networkLimit();
 
 // Invalid credentials have no verified subject. Count failed bearer requests
 // separately, without trusting a claimed subject or charging successful logins.

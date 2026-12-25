@@ -1,4 +1,5 @@
 import { cleanPhotos, registerPhoto } from "./media";
+import { checkSchema } from "./schemaCheck";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -775,6 +776,23 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
       vision.mockRestore();
     }
   }, 15000);
+
+  it("rejects a reachable database missing a quota table, trigger or history index", async () => {
+    await checkSchema();
+    for (const [change, restore] of [
+      ["ALTER TABLE operation_limits RENAME TO absent_limits", "ALTER TABLE absent_limits RENAME TO operation_limits"],
+      ["ALTER TABLE users DISABLE TRIGGER protect_account_identity", "ALTER TABLE users ENABLE TRIGGER protect_account_identity"],
+      ["ALTER INDEX chat_history RENAME TO old_chat_history", "ALTER INDEX old_chat_history RENAME TO chat_history"],
+    ]) {
+      await sql.unsafe(change);
+      try {
+        await expect(checkSchema()).rejects.toThrow(/schema incompatible/);
+      } finally {
+        await sql.unsafe(restore);
+      }
+    }
+    await checkSchema();
+  });
 
   it("keeps ordered indexes for the production history queries", async () => {
     const rows = await sql`SELECT indexname, indexdef FROM pg_indexes WHERE schemaname='public'`;

@@ -1,11 +1,33 @@
 import express from "express";
-import { failedAuthLimit, chargeProcedure } from "./_core/limiter";
+import { failedAuthLimit, chargeProcedure, transportLimit, probeLimit } from "./_core/limiter";
 import { getDb } from "./db";
 import type { TrpcContext } from "./_core/context";
 vi.mock("./db", () => ({ getDb: vi.fn() }));
 import { describe, it, expect, vi } from "vitest";
 
 describe("Rate limiting", () => {
+  it("accounts for probes independently from API traffic on one network", async () => {
+    const app = express();
+    app.get("/api/live", probeLimit, (_req, res) => res.sendStatus(200));
+    app.use("/api", transportLimit, (_req, res) => res.sendStatus(200));
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise<void>(resolve => server.once("listening", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error();
+      const remaining = async (path: string) => {
+        const response = await fetch("http://127.0.0.1:" + address.port + "/api/" + path);
+        await response.text();
+        return response.headers.get("RateLimit");
+      };
+      expect(await remaining("items")).toContain("remaining=1799");
+      expect(await remaining("live")).toContain("remaining=1799");
+      expect(await remaining("items")).toContain("remaining=1798");
+    } finally {
+      server.close();
+    }
+  });
+
   it("stops repeated authentication failures before the verifier, excluding successful requests", async () => {
     const app = express();
     let calls = 0;
