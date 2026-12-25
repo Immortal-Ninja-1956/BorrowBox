@@ -1,4 +1,5 @@
 import {
+  boolean,
   serial,
   pgEnum,
   pgTable,
@@ -118,6 +119,8 @@ export const deals = pgTable("deals", {
 }, (table) => {
   return {
     buyerIdStatusIdx: index("deals_buyerId_status_idx").on(table.buyerId, table.status),
+    oneInterest: uniqueIndex("interests_once").on(table.itemId, table.buyerId)
+      .where(sql`${table.status} <> 'CANCELLED'`),
     oneSalePerItem: uniqueIndex("deals_one_paid_per_item")
       .on(table.itemId)
       .where(sql`${table.status} = 'PAID'`),
@@ -143,7 +146,7 @@ export const reviews = pgTable("reviews", {
   comment: text("comment"),
   role: reviewRoleEnum("role").notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
-});
+}, t => ({ once: uniqueIndex("reviews_once").on(t.dealId, t.reviewerId) }));
 
 export type Review = typeof reviews.$inferSelect;
 export type InsertReview = typeof reviews.$inferInsert;
@@ -168,6 +171,7 @@ export const item_reports = pgTable("item_reports", {
   itemId: integer("itemId")
     .notNull()
     .references(() => items.id, { onDelete: "cascade" }),
+  securityAlert: boolean("securityAlert").default(false).notNull(),
   reporterId: integer("reporterId")
     .notNull()
     .references(() => users.id, { onDelete: "cascade" }),
@@ -177,6 +181,7 @@ export const item_reports = pgTable("item_reports", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 }, (table) => {
   return {
+    once: uniqueIndex("reports_once").on(table.itemId, table.reporterId).where(sql`NOT ${table.securityAlert}`),
     statusIdx: index("item_reports_status_idx").on(table.status),
   };
 });

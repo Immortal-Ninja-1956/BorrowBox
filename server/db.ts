@@ -331,20 +331,30 @@ export async function updateItem(
   });
 }
 
-export async function deleteItem(itemId: number) {
+async function retireItem(tx: Transaction, itemId: number, owner?: number) {
+  const item = await lockListing(tx, itemId);
+  if (owner !== undefined && item.sellerId !== owner) throw new PublicError({ code: "FORBIDDEN" });
+  if (item.deletedAt) conflict("Listing already removed.");
+  const [active] = await tx.select({ id: deals.id }).from(deals).where(and(
+    eq(deals.itemId, itemId), ne(deals.status, "PAID"), ne(deals.status, "CANCELLED"),
+  )).limit(1);
+  if (active) conflict("Resolve all active deals before removing this listing.");
+  await tx.update(items).set({ deletedAt: new Date() }).where(eq(items.id, itemId));
+}
+
+export async function deleteItem(itemId: number, owner?: number) {
   const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  return await db
-    .update(items)
-    .set({ deletedAt: new Date() })
-    .where(eq(items.id, itemId));
+  return db.transaction(tx => retireItem(tx, itemId, owner));
 }
 
 // ─── Deals ────────────────────────────────────────────────────────────────────
 
 export async function expireOldDeals() {
   const db = await getDb();
-  if (!db) return;
+  await db.transaction(expireInTransaction);
+}
+
+async function expireInTransaction(db: Transaction) {
   const now = new Date();
   const openCutoff = new Date(now.getTime() - 72 * 60 * 60 * 1000);
   const pickupCutoff = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
@@ -352,9 +362,9 @@ export async function expireOldDeals() {
     and(eq(deals.status, "OPEN"), lt(deals.createdAt, openCutoff)),
     and(inArray(deals.status, ["Contacted", "Shipped"]), lt(deals.updatedAt, pickupCutoff)),
   );
-  const candidates = await db.select({ id: deals.id }).from(deals).where(expired);
+  const candidates = await db.select({ id: deals.id }).from(deals).where(expired).orderBy(deals.itemId, deals.id);
   for (const candidate of candidates) {
-    await withLockedDeal(candidate.id, async (tx, deal, item) => {
+    await lockedDeal(db, candidate.id, async (tx, deal, item) => {
       // An active user or another worker may have progressed this deal.
       const [stillExpired] = await tx.select({ id: deals.id }).from(deals)
         .where(and(eq(deals.id, deal.id), expired));
@@ -392,7 +402,8 @@ export async function createDeal(data: {
     if (winner) conflict("This listing has already been sold.");
     const [result] = await tx.insert(deals).values({
       ...data, amount: item.amount, status: "OPEN",
-    }).returning({ id: deals.id });
+    }).onConflictDoNothing().returning({ id: deals.id });
+    if (!result) conflict("Already expressed interest in this listing.");
     return result.id;
   });
 }
@@ -461,7 +472,14 @@ async function withLockedDeal<T>(
 ) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-  return db.transaction(async tx => {
+  return db.transaction(tx => lockedDeal(tx, dealId, action, actorId));
+}
+
+async function lockedDeal<T>(
+  tx: Transaction, dealId: number,
+  action: (tx: Transaction, deal: Deal, item: Item) => Promise<T>,
+  actorId?: number,
+) {
     // Match the account -> listing -> deal order used when creating obligations.
     if (actorId !== undefined) {
       const [actor] = await tx.select({ id: users.id }).from(users).where(and(
@@ -477,7 +495,6 @@ async function withLockedDeal<T>(
       conflict("Deal and listing no longer match.");
     }
     return action(tx, deal, item);
-  });
 }
 
 async function transition(
@@ -577,7 +594,7 @@ export async function confirmDealPin(dealId: number, actorId: number, pin: strin
     }).where(eq(deals.id, dealId));
     if (failureCount === GLOBAL_PIN_FAILURE_LIMIT) {
       await tx.insert(item_reports).values({
-        itemId: item.id, reporterId: actorId, reason: "Security Alert: Brute Force",
+        itemId: item.id, reporterId: actorId, securityAlert: true, reason: "Security Alert: Brute Force",
         description: "Global PIN failure limit reached. PIN verification locked until the window resets.",
       });
     }
@@ -855,7 +872,8 @@ export async function createReview(review: InsertReview) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
   return await db.transaction(async (tx) => {
-    const [result] = await tx.insert(reviews).values(review).returning({ insertId: reviews.id });
+    const [result] = await tx.insert(reviews).values(review).onConflictDoNothing().returning({ insertId: reviews.id });
+    if (!result) conflict("Already reviewed this deal.");
     await recomputeUserTrustScore(review.revieweeId, tx);
     return result.insertId;
   });
@@ -984,7 +1002,7 @@ export async function getItemReportByUserAndItem(itemId: number, reporterId: num
   const [report] = await db
     .select()
     .from(item_reports)
-    .where(and(eq(item_reports.itemId, itemId), eq(item_reports.reporterId, reporterId)))
+    .where(and(eq(item_reports.itemId, itemId), eq(item_reports.reporterId, reporterId), eq(item_reports.securityAlert, false)))
     .limit(1);
   return report || null;
 }
@@ -992,7 +1010,8 @@ export async function getItemReportByUserAndItem(itemId: number, reporterId: num
 export async function createItemReport(data: InsertItemReport) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-  const result = await db.insert(item_reports).values(data).returning({ insertId: item_reports.id });
+  const result = await db.insert(item_reports).values({ ...data, securityAlert: false }).onConflictDoNothing().returning({ insertId: item_reports.id });
+  if (!result.length) conflict("Already reported this item.");
   return result[0].insertId;
 }
 
@@ -1312,28 +1331,15 @@ export async function getAllDealEventsAdmin(limit = 100) {
 // ─── Distributed Advisory Lock Guarded Scheduler ─────────────────────────────
 
 export async function runDistributedGuardedCleanupJob(): Promise<boolean> {
-  const db = await getDb();
-  if (!db) return false;
-
-  const LOCK_KEY = 99887766; // Unique 64-bit advisory lock key for BorrowBox cleanup job
   try {
-    const [lockResult] = await db.execute(sql`SELECT pg_try_advisory_lock(${LOCK_KEY}) as acquired`);
-    const acquired = lockResult?.acquired === true || lockResult?.acquired === "true" || lockResult?.acquired === 1;
-
-    if (!acquired) {
-      console.log("[Distributed Scheduler] Lock key 99887766 held by another instance — skipping redundant execution.");
-      return false;
-    }
-
-    try {
-      console.log("[Distributed Scheduler] Acquired advisory lock 99887766 — executing expireOldDeals...");
-      await expireOldDeals();
-    } finally {
-      await db.execute(sql`SELECT pg_advisory_unlock(${LOCK_KEY})`);
-      console.log("[Distributed Scheduler] Released advisory lock 99887766.");
-    }
-    return true;
-  } catch (err) {
+    const db = await getDb();
+    return await db.transaction(async tx => {
+      const [lock] = await tx.execute(sql`SELECT pg_try_advisory_xact_lock(99887766) AS acquired`);
+      if (!lock.acquired) return false;
+      await expireInTransaction(tx);
+      return true;
+    });
+  } catch {
     logFailure("Distributed Scheduler");
     return false;
   }

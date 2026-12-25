@@ -6,7 +6,7 @@ import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { appRouter } from "./routers";
-import { closeDbConnection, expireOldDeals, sellerContact } from "./db";
+import { runDistributedGuardedCleanupJob, closeDbConnection, expireOldDeals, sellerContact } from "./db";
 import type { TrpcContext } from "./_core/context";
 
 // Opt in explicitly. Never use the application's configured database for fixtures.
@@ -47,6 +47,66 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
       await admin?.end();
     }
   }, 30000);
+
+  it("serializes duplicate actions, preserves independent alerts and allows a cancelled retry", async () => {
+    const f = await fixture();
+    const race = async (op: () => Promise<unknown>) => {
+      const results = await Promise.allSettled([op(), op()]);
+      expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+      expect(results.find(r => r.status === "rejected")).toMatchObject({ reason: { code: expect.stringMatching(/CONFLICT|BAD_REQUEST/) } });
+    };
+    const itemId = f.itemId;
+    await race(() => f.third.deals.create({itemId}));
+    await race(() => f.buy.items.report({ itemId, reason: "Security Alert: Brute Force" }));
+    await sql`INSERT INTO item_reports ("itemId","reporterId",reason,"securityAlert")
+      VALUES (${itemId},${f.buyer.id},'alert',true),(${itemId},${f.buyer.id},'alert',true)`;
+    expect(await sql`SELECT * FROM item_reports WHERE "itemId"=${itemId}`).toHaveLength(3);
+    await f.buy.deals.cancel(f.key);
+    const retry = await f.buy.deals.create({itemId});
+    await f.sell.deals.updateStatus({...retry,status:"DELIVERED"});
+    await f.buy.deals.confirmDelivery(retry);
+    await f.buy.deals.markPaid(retry);
+    await race(() => f.buy.reviews.create({...retry,rating:4}));
+    expect(await f.buy.reviews.getByDeal(retry)).toHaveLength(1);
+  });
+
+  it("protects active history against seller and admin deletion and preserves terminal records", async () => {
+    const f = await fixture();
+    const id = f.itemId;
+    for (const status of ["OPEN","Contacted","Shipped","DELIVERED","CONFIRMED","NEEDS_ATTENTION","DISPUTED"]) {
+      await sql`UPDATE deals SET status=${status} WHERE id=${f.dealId}`;
+      await expect(f.sell.items.delete({id})).rejects.toMatchObject({code:"CONFLICT"});
+      await expect(f.third.admin.deleteItem({itemId:id})).rejects.toMatchObject({code:"CONFLICT"});
+      expect((await f.item()).deletedAt).toBeNull();
+    }
+    await sql`UPDATE deals SET status='PAID',utr='123450000001' WHERE id=${f.dealId}`;
+    await f.sell.items.delete({id});
+    expect((await f.item()).deletedAt).not.toBeNull();
+    expect((await f.buy.deals.getById({id:f.dealId})).utr).toBe("123450000001");
+    await expect(f.buy.deals.create({itemId:id})).rejects.toThrow();
+    const g = await fixture();
+    await g.buy.deals.cancel(g.key);
+    const results = await Promise.allSettled([g.sell.items.delete({id:g.itemId}),g.buy.deals.create({itemId:g.itemId})]);
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    expect((await g.deal()).status).toBe("CANCELLED");
+  });
+
+  it("skips a competing cleanup owner and rolls back and releases on error", async () => {
+    const f = await fixture();
+    await sql`UPDATE deals SET "createdAt"=now()-interval '4 days' WHERE id=${f.dealId}`;
+    await sql.begin(async tx => {
+      await tx`SELECT pg_advisory_xact_lock(99887766)`;
+      expect(await runDistributedGuardedCleanupJob()).toBe(false);
+    });
+    await sql`ALTER TABLE deal_events ADD CONSTRAINT fail_cleanup CHECK (false) NOT VALID`;
+    try {
+      expect(await runDistributedGuardedCleanupJob()).toBe(false);
+      expect((await f.deal()).status).toBe("OPEN");
+    } finally { await sql`ALTER TABLE deal_events DROP CONSTRAINT fail_cleanup`; }
+    expect(await runDistributedGuardedCleanupJob()).toBe(true);
+    expect((await f.deal()).status).toBe("CANCELLED");
+    expect(await sql`SELECT * FROM pg_locks WHERE locktype='advisory' AND objid=99887766`).toHaveLength(0);
+  });
 
   async function fixture() {
     const [seller, buyer, other] = await sql`
@@ -379,6 +439,24 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
       for (const statement of updates[4].sql) await old.unsafe(statement);
       await old`UPDATE users SET "whatsappVerified"=1, "whatsappOtpExpiresAt"=now() WHERE id=1`;
       for (const statement of updates[5].sql) await old.unsafe(statement);
+      const upgradeOperations = () => old.begin(async tx => {
+        for (const statement of updates[6].sql) await tx.unsafe(statement);
+      });
+      await old`INSERT INTO item_reports ("itemId","reporterId",reason) VALUES (1,2,'a'),(1,2,'b')`;
+      await old`UPDATE deals SET "buyerId"=2 WHERE id IN (1,2)`;
+      await old`INSERT INTO reviews ("dealId","reviewerId","revieweeId",rating,role) VALUES (2,2,1,4,'buyer')`;
+      await expect(upgradeOperations()).rejects.toThrow(/review groups=1.*report groups=1.*interest groups=1/);
+      expect(await old`SELECT * FROM reviews`).toHaveLength(2);
+      expect(await old`SELECT * FROM item_reports`).toHaveLength(2);
+      await old`UPDATE deals SET "buyerId"=NULL WHERE id=1`;
+      await old`DELETE FROM reviews WHERE rating=4`;
+      await old`UPDATE item_reports SET reason='Security Alert: Brute Force',
+        description='Global PIN failure limit reached. PIN verification locked until the window resets.' WHERE reason='b'`;
+      await upgradeOperations();
+      expect(await old`SELECT * FROM item_reports WHERE "securityAlert"`).toHaveLength(1);
+      for (const migration of updates.slice(7)) await old.begin(async tx => {
+        for (const statement of migration.sql) await tx.unsafe(statement);
+      });
       const legacy = await old`SELECT * FROM users ORDER BY id`;
       expect(legacy[0]).toMatchObject({ whatsappVerified: 0, whatsappOtp: null, whatsappOtpExpiresAt: null });
       expect(legacy.map(u => u.providerId)).toEqual([null, null, null]);

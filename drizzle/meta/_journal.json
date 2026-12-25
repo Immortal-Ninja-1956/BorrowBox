@@ -50,6 +50,13 @@
       "when": 1798138201000,
       "tag": "0006_whatsapp_challenges",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798170000007,
+      "tag": "0007_operation_integrity",
+      "breakpoints": true
     }
   ]
 }

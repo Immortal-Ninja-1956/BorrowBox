@@ -432,7 +432,7 @@ export const appRouter = router({
         const item = await getItemById(input.id);
         if (!item || item.sellerId !== ctx.user.id)
           throw new PublicError({ code: "FORBIDDEN", message: "Unauthorized" });
-        await deleteItem(input.id);
+        await deleteItem(input.id, ctx.user.id);
         return { success: true };
       }),
 
