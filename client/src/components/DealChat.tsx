@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useMemo } from "react";
 import { trpc } from "@/lib/trpc";
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -45,6 +45,43 @@ export function DealChat({
     }
   );
   const [pollFailed, setPollFailed] = useState(false);
+  // Reuse the formatter and message elements while typing in the composer.
+  const clock = useMemo(
+    () =>
+      new Intl.DateTimeFormat(undefined, {
+        day: "numeric",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+      }),
+    []
+  );
+  const messageRows = useMemo(
+    () =>
+      messages?.map(msg => {
+        const mine = msg.senderId === user?.id;
+        return (
+          <div
+            key={msg.id}
+            className={`flex flex-col ${mine ? "items-end" : "items-start"}`}
+          >
+            <p
+              className={`max-w-[85%] whitespace-pre-wrap rounded-xl px-3 py-2 text-sm leading-relaxed [overflow-wrap:anywhere] ${mine ? "rounded-br-sm bg-primary text-primary-foreground" : "rounded-bl-sm border bg-card"}`}
+            >
+              <span className="sr-only">{mine ? "You" : otherPartyName}: </span>
+              {msg.text}
+            </p>
+            <time
+              className="mt-1 text-xs text-muted-foreground"
+              dateTime={new Date(msg.createdAt).toISOString()}
+            >
+              {clock.format(new Date(msg.createdAt))}
+            </time>
+          </div>
+        );
+      }),
+    [messages, user?.id, otherPartyName, clock]
+  );
   const [retry, setRetry] = useState(0);
   const updates = useRef(0);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -90,7 +127,13 @@ export function DealChat({
     function schedule() {
       timer = setTimeout(
         poll,
-        isTerminal ? 30000 : updates.current < 5 ? 5000 : updates.current < 12 ? 10000 : 30000
+        isTerminal
+          ? 30000
+          : updates.current < 5
+            ? 5000
+            : updates.current < 12
+              ? 10000
+              : 30000
       );
     }
     if (retry && pollFailed) void poll();
@@ -212,35 +255,7 @@ export function DealChat({
             <p>{before ? "No earlier messages" : "No messages yet"}</p>
           </div>
         ) : (
-          messages.map(msg => {
-            const mine = msg.senderId === user?.id;
-            return (
-              <div
-                key={msg.id}
-                className={`flex flex-col ${mine ? "items-end" : "items-start"}`}
-              >
-                <p
-                  className={`max-w-[85%] whitespace-pre-wrap rounded-xl px-3 py-2 text-sm leading-relaxed [overflow-wrap:anywhere] ${mine ? "rounded-br-sm bg-primary text-primary-foreground" : "rounded-bl-sm border bg-card"}`}
-                >
-                  <span className="sr-only">
-                    {mine ? "You" : otherPartyName}:{" "}
-                  </span>
-                  {msg.text}
-                </p>
-                <time
-                  className="mt-1 text-xs text-muted-foreground"
-                  dateTime={new Date(msg.createdAt).toISOString()}
-                >
-                  {new Date(msg.createdAt).toLocaleString([], {
-                    day: "numeric",
-                    month: "short",
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
-                </time>
-              </div>
-            );
-          })
+          messageRows
         )}
       </div>
       <div className="space-y-2 border-t p-3">

@@ -1,6 +1,6 @@
 import { BookOpen, Laptop, Sofa, Shirt, Trophy, Package } from "lucide-react";
 import { categoryTiles, type Category } from "./categories";
-import { conditions } from "@shared/validation";
+import { conditions } from "@shared/conditions";
 
 const metadata = {
   Books: { icon: BookOpen, desc: "Textbooks, novels, notes" },

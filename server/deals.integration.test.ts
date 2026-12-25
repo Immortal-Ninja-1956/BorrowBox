@@ -769,7 +769,7 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     try {
       const address = server.address();
       if (!address || typeof address === "string") throw new Error("Loopback address required");
-      const file = await sharp({create:{width:8,height:8,channels:3,background:"blue"}}).png().toBuffer();
+      const file = await sharp({create:{width:800,height:600,channels:3,background:"blue"}}).png().toBuffer();
       const form = new FormData();
       form.append("image", new Blob([new Uint8Array(file)], {type:"image/png"}), "book.png");
       const res = await fetch("http://127.0.0.1:" + address.port + "/api/upload", {method:"POST", body:form});
@@ -778,6 +778,8 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
       expect(imageUrl).toBe("/uploads/bb_" + mediaId + ".webp");
       const filename = join(dir, imageUrl);
       expect(await readFile(filename)).toEqual(vision.mock.calls[0][0]);
+      const thumbnail = (width: string, headers: Record<string, string> = {}) =>
+        fetch("http://127.0.0.1:" + address.port + imageUrl + "?w=" + width, { headers });
       const get = async (actor: postgres.Row | null) => {
         auth.mockResolvedValue(actor as never);
         const response = await fetch("http://127.0.0.1:" + address.port + imageUrl);
@@ -790,8 +792,14 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
       expect(await get(seller)).toBe(404);
       expect(await get(other)).toBe(404);
       expect(await get(buyer)).toBe(200);
+      const privatePhoto = await thumbnail("240", { Authorization: "Bearer owner" });
+      expect(privatePhoto.headers.get("cache-control")).toBe("private, no-store");
+      expect(Buffer.from(await privatePhoto.arrayBuffer())).toEqual(vision.mock.calls[0][0]);
       await expect(buy.items.create({title:"Kettle", amount:"5", mediaId})).rejects.toThrow();
       expect(await get(other)).toBe(200);
+      const evidence = await thumbnail("240", { Authorization: "Bearer admin" });
+      expect(evidence.status).toBe(200);
+      expect(evidence.headers.get("cache-control")).toBe("private, no-store");
       expect(await get(null)).toBe(404);
       expect(await get(seller)).toBe(404);
       const [row] = await sql`SELECT id FROM item_rejections WHERE "imageUrl"=${imageUrl}`;
@@ -800,13 +808,28 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
       expect(await get(other)).toBe(404);
       const {itemId} = await buy.items.create({title:"Book", amount:"5", mediaId});
       expect(await get(null)).toBe(200);
+      expect((await thumbnail("241")).status).toBe(404);
+      expect((await thumbnail("240&w=720")).status).toBe(404);
+      const small = await thumbnail("240");
+      expect(small.status).toBe(200);
+      expect(small.headers.get("cache-control")).toBe("private, no-cache, must-revalidate");
+      expect(small.headers.get("vary")).toContain("Authorization");
+      expect(await sharp(Buffer.from(await small.arrayBuffer())).metadata())
+        .toMatchObject({ format: "webp", width: 240, height: 180 });
+      const validator = { "If-None-Match": small.headers.get("etag")! };
+      expect((await thumbnail("240", validator)).status).toBe(304);
+      expect((await thumbnail("480", validator)).status).toBe(200);
       await admin.admin.banUser({ userId: buyer.id, isBanned: 1 });
       expect(await get(null)).toBe(404);
+      const banned = await thumbnail("240", validator);
+      expect(banned.status).toBe(404);
+      expect(banned.headers.get("cache-control")).toBe("private, no-store");
       await admin.admin.banUser({ userId: buyer.id, isBanned: 0 });
       expect(await get(null)).toBe(200);
       expect((await buy.items.getById({id:itemId}))?.imageUrl).toBe(imageUrl);
       await buy.items.update({id:itemId, imageUrl:""});
       expect(await get(null)).toBe(404);
+      expect((await thumbnail("240", validator)).status).toBe(404);
       await cleanPhotos(drizzle(sql), store.removePhoto);
       await sql`UPDATE media_assets SET "unusedSince"=now()-interval '25 hours' WHERE id=${mediaId}`;
       await cleanPhotos(drizzle(sql), store.removePhoto);

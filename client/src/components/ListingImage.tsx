@@ -1,16 +1,40 @@
 import { ImageOff } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { listingWidths, registeredPhoto } from "@shared/listingPhotos";
 
 interface Props {
   item: { imageUrl?: string | null; category?: string | null; title: string };
   detail?: boolean;
   eager?: boolean;
+  priority?: boolean;
 }
 
-export function ListingImage({ item, detail, eager }: Props) {
+export function ListingImage({ item, detail, eager, priority }: Props) {
   const [failed, setFailed] = useState<string | null>(null);
+  const [originalOnly, setOriginalOnly] = useState<string | null>(null);
+  const frameRef = useRef<HTMLDivElement>(null);
+  const [near, setNear] = useState(false);
   const photo =
     item.imageUrl && item.imageUrl !== failed ? item.imageUrl : null;
+  const visible = detail || eager || near;
+  // Native lazy loading can fetch the entire page on slow mobile networks.
+  useEffect(() => {
+    if (!photo || visible || !frameRef.current) return;
+    if (!("IntersectionObserver" in window)) {
+      setNear(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      entries => {
+        if (entries.some(entry => entry.isIntersecting)) setNear(true);
+      },
+      { rootMargin: "250px 0px" }
+    );
+    observer.observe(frameRef.current);
+    return () => observer.disconnect();
+  }, [photo, visible]);
+  const responsive =
+    !detail && photo && originalOnly !== photo && registeredPhoto.test(photo);
   const frame =
     detail && photo
       ? "aspect-[4/3] md:aspect-square"
@@ -19,18 +43,35 @@ export function ListingImage({ item, detail, eager }: Props) {
         : "aspect-square sm:aspect-[4/3]";
   return (
     <div
+      ref={frameRef}
       className={`grid place-items-center overflow-hidden rounded-md bg-[#efeee9] text-[#676561] dark:bg-[#2c2b32] dark:text-[#c2c0c9] ${frame}`}
     >
       {photo ? (
-        <img
-          src={photo}
-          alt={detail ? item.title : ""}
-          onError={() => setFailed(photo)}
-          loading={eager || detail ? "eager" : "lazy"}
-          className={
-            detail ? "size-full object-contain" : "size-full object-cover"
-          }
-        />
+        visible && (
+          <img
+            sizes={
+              responsive
+                ? "(max-width: 639px) 30vw, (max-width: 1023px) 144px, 210px"
+                : undefined
+            }
+            srcSet={
+              responsive
+                ? listingWidths.map(w => `${photo}?w=${w} ${w}w`).join(", ")
+                : undefined
+            }
+            src={photo}
+            fetchPriority={priority || detail ? "high" : "auto"}
+            decoding="async"
+            alt={detail ? item.title : ""}
+            onError={() =>
+              responsive ? setOriginalOnly(photo) : setFailed(photo)
+            }
+            loading={eager || detail ? "eager" : "lazy"}
+            className={
+              detail ? "size-full object-contain" : "size-full object-cover"
+            }
+          />
+        )
       ) : (
         <div className="flex size-full flex-col items-center justify-center gap-1.5">
           {item.category === "Books" ? (

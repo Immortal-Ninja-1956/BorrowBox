@@ -15,7 +15,6 @@ import { useToast } from "@/components/Notifications";
 import { sessions } from "@/lib/sessionStore";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { usePageMetadata } from "@/_core/hooks/usePageMetadata";
-import { MotionConfig } from "framer-motion";
 import { usePage, useClamp } from "@/components/Pager";
 import { keepPreviousData } from "@tanstack/react-query";
 
@@ -205,7 +204,6 @@ export default function Dashboard() {
   ] as const;
 
   return (
-    <MotionConfig reducedMotion="user">
       <div className="container py-8 sm:py-12">
         <header className="flex flex-wrap items-center justify-between gap-5 mb-8">
           <div>
@@ -333,6 +331,5 @@ export default function Dashboard() {
           </TabsContent>
         </Tabs>
       </div>
-    </MotionConfig>
   );
 }

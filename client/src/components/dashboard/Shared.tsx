@@ -34,7 +34,6 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import confetti from "canvas-confetti";
-import { motion } from "framer-motion";
 
 import { ReviewModal } from "./ReviewModal";
 import { buyerLabels, statusFlow } from "@/lib/dealLabels";
@@ -80,7 +79,6 @@ export function DealCard({
     },
     onError: err => {
       setShakeError(true);
-      setTimeout(() => setShakeError(false), 500);
       toast.error(err.message);
     },
   });
@@ -330,11 +328,8 @@ export function DealCard({
               </p>
             </div>
           ) : isSuccess ? (
-            <motion.div
-              initial={{ scale: 0, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              transition={{ type: "spring", stiffness: 300, damping: 20 }}
-              className="py-6 flex flex-col items-center justify-center text-center space-y-3 bg-emerald-500/10 rounded-xl border border-emerald-500/30"
+            <div
+              className="deal-success py-6 flex flex-col items-center justify-center text-center space-y-3 bg-emerald-500/10 rounded-xl border border-emerald-500/30"
             >
               <div className="w-14 h-14 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-lg shadow-emerald-500/30">
                 <CheckCircle2 className="w-8 h-8" />
@@ -345,13 +340,12 @@ export function DealCard({
               <p className="text-xs text-muted-foreground">
                 BorrowBox recorded completion. Check your own bank account for settlement.
               </p>
-            </motion.div>
+            </div>
           ) : (
             <div className="flex flex-col sm:flex-row items-center gap-4 relative z-10">
-              <motion.div
-                animate={{ x: shakeError ? [-8, 8, -6, 6, -3, 3, 0] : 0 }}
-                transition={{ duration: 0.4, ease: "easeInOut" }}
-                className="w-full sm:w-auto"
+              <div
+                onAnimationEnd={() => setShakeError(false)}
+                className={shakeError ? "w-full sm:w-auto pin-error" : "w-full sm:w-auto"}
               >
                 <InputOTP
                   maxLength={6}
@@ -388,12 +382,10 @@ export function DealCard({
                     />
                   </InputOTPGroup>
                 </InputOTP>
-              </motion.div>
+              </div>
 
-              <motion.div
-                animate={{ scale: pin.length === 6 ? [1, 1.04, 1] : 1 }}
-                transition={{ duration: 0.3 }}
-                className="w-full sm:w-auto"
+              <div
+                className={pin.length === 6 ? "w-full sm:w-auto pin-ready" : "w-full sm:w-auto"}
               >
                 <Button
                   onClick={() =>
@@ -412,7 +404,7 @@ export function DealCard({
                     ? "Verifying..."
                     : "Verify & Complete"}
                 </Button>
-              </motion.div>
+              </div>
             </div>
           )}
 

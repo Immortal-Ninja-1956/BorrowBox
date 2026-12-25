@@ -9,7 +9,10 @@ import { lazy, Suspense, useEffect, useRef } from "react";
 
 const Login = lazy(() => import("./pages/Login"));
 const Register = lazy(() => import("./pages/Register"));
-const Marketplace = lazy(() => import("./pages/Marketplace"));
+const loadMarketplace = () => import("./pages/Marketplace");
+const Marketplace = lazy(loadMarketplace);
+// Overlap route code with session verification, without initiating any data requests.
+if (window.location.pathname === "/marketplace") void loadMarketplace().catch(() => {});
 const ItemDetail = lazy(() => import("./pages/ItemDetail"));
 const CreatePost = lazy(() => import("./pages/CreatePost"));
 const EditPost = lazy(() => import("./pages/EditPost"));
