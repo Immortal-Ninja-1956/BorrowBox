@@ -696,7 +696,7 @@ export async function getCompletedDealsCountBySellerId(sellerId: number): Promis
     .where(
       and(
         eq(deals.sellerId, sellerId),
-        or(eq(deals.status, "CONFIRMED"), eq(deals.status, "PAID"), eq(deals.status, "DELIVERED"))
+        eq(deals.status, "PAID")
       )
     );
   return Number(result[0]?.count || 0);
@@ -845,54 +845,24 @@ export async function incrementUserTokenVersion(userId: number) {
     .where(eq(users.id, userId));
 }
 
-export async function recomputeUserTrustScore(userId: number, externalTx?: any) {
-  const executeInTx = async (tx: any) => {
-    const result = await tx
-      .select({
-        avgRating: sql<number>`avg(${reviews.rating})`,
-        count: sql<number>`count(${reviews.id})`,
-      })
-      .from(reviews)
-      .where(eq(reviews.revieweeId, userId));
+// Serialize writers before reading an aggregate under READ COMMITTED.
+// NO KEY UPDATE is compatible with foreign-key checks by other reviewers.
+async function lockRecipients(tx: Transaction, id?: number) {
+  await tx.select({ id: users.id }).from(users)
+    .where(id === undefined ? undefined : eq(users.id, id)).orderBy(users.id).for("no key update");
+}
 
-    const totalReviews = Number(result[0]?.count || 0);
-    const calculatedScore = totalReviews > 0 && result[0]?.avgRating !== null
-      ? Number(result[0].avgRating).toFixed(2)
-      : "5.00";
-
-    await tx
-      .update(users)
-      .set({ trustScore: calculatedScore })
-      .where(eq(users.id, userId));
-
-    return calculatedScore;
-  };
-
-  if (externalTx) {
-    return await executeInTx(externalTx);
-  } else {
-    const db = await getDb();
-    if (!db) throw new Error("Database not available");
-    return await db.transaction(executeInTx);
-  }
+async function refreshScores(tx: Transaction, id?: number) {
+  const changed = await tx.update(users).set({
+    trustScore: sql`(SELECT round(avg(r.rating),2) FROM reviews r WHERE r."revieweeId" = users.id)`,
+  }).where(id === undefined ? undefined : eq(users.id, id)).returning({ id: users.id });
+  return changed.length;
 }
 
 export function recomputeAllUserTrustScores(adminId: number) {
-  return audited({ adminId, action: "RECOMPUTE_TRUST_SCORES", targetId: 0 }, async db => {
-  await db.execute(sql`
-    UPDATE users
-    SET "trustScore" = COALESCE(
-      (
-        SELECT ROUND(AVG(r.rating), 2)::numeric
-        FROM reviews r
-        WHERE r."revieweeId" = users.id
-      ),
-      5.00
-    )
-  `);
-
-  const userCount = await db.select({ count: sql<number>`count(*)` }).from(users);
-  return Number(userCount[0]?.count || 0);
+  return audited({ adminId, action: "RECOMPUTE_TRUST_SCORES", targetId: 0 }, async tx => {
+    await lockRecipients(tx);
+    return refreshScores(tx);
   });
 }
 
@@ -900,9 +870,10 @@ export async function createReview(review: InsertReview) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
   return await db.transaction(async (tx) => {
+    await lockRecipients(tx, review.revieweeId);
     const [result] = await tx.insert(reviews).values(review).onConflictDoNothing().returning({ insertId: reviews.id });
     if (!result) conflict("Already reviewed this deal.");
-    await recomputeUserTrustScore(review.revieweeId, tx);
+    await refreshScores(tx, review.revieweeId);
     return result.insertId;
   });
 }
@@ -928,25 +899,13 @@ export async function getUserTrustScore(userId: number) {
   if (!db) throw new Error("Database not available");
   const result = await db
     .select({
-      averageRating: sql<number>`avg(${reviews.rating})`,
-      totalReviews: sql<number>`count(${reviews.id})`,
+      averageRating: sql<string | null>`round(avg(${reviews.rating}),1)::text`,
+      trustScore: sql<string | null>`round(avg(${reviews.rating}),2)::text`,
+      totalReviews: sql<number>`count(*)::int`,
     })
     .from(reviews)
     .where(eq(reviews.revieweeId, userId));
-
-  const userRecord = await db
-    .select({ trustScore: users.trustScore })
-    .from(users)
-    .where(eq(users.id, userId))
-    .limit(1);
-
-  return {
-    averageRating: result[0]?.averageRating
-      ? Number(result[0].averageRating).toFixed(1)
-      : "0.0",
-    totalReviews: Number(result[0]?.totalReviews || 0),
-    trustScore: userRecord[0]?.trustScore || "5.00",
-  };
+  return result[0];
 }
 
 // Messages
@@ -1389,26 +1348,30 @@ export async function getSuggestedPrice(options: { category?: string; title?: st
   const cleanTitle = options.title?.trim();
 
   let matchedBy: "title_and_category" | "title" | "category" | null = null;
-  let soldItems: { amount: string }[] = [];
-
-  // Base query condition for historical sales
-  const isSoldOrPaid = or(eq(items.status, "SOLD"), eq(deals.status, "PAID"));
-
-  // Helper to fetch prices given additional WHERE condition
-  const fetchPrices = async (additionalCondition?: any) => {
-    const whereClause = additionalCondition ? and(isSoldOrPaid, additionalCondition) : isSoldOrPaid;
-    return await db
-      .select({ amount: sql<string>`coalesce(${deals.amount}, ${items.amount})` })
-      .from(items)
-      .leftJoin(deals, eq(items.id, deals.itemId))
-      .where(whereClause);
+  // One PAID deal per listing (0002). Aggregate in PostgreSQL using exact numeric
+  // arithmetic, including half-paise medians. Never sample the editable asking price.
+  const fetchPrices = async (filter: ReturnType<typeof and>) => {
+    const ranked = db.select({
+      price: deals.amount,
+      pos: sql<number>`row_number() over (order by ${deals.amount})`.as("pos"),
+      n: sql<number>`count(*) over ()`.as("n"),
+    }).from(deals).innerJoin(items, eq(items.id, deals.itemId))
+      .where(and(eq(deals.status, "PAID"), sql`${deals.amount} > 0 AND ${deals.amount} <> 'NaN'`, filter)).as("sales");
+    const [row] = await db.select({
+      suggestedPrice: sql<string>`round(avg(${ranked.price}) filter (where ${ranked.pos} between (${ranked.n}+1)/2 and (${ranked.n}+2)/2),2)::text`,
+      sampleCount: sql<number>`count(*)::int`,
+      minPrice: sql<string>`min(${ranked.price})::text`,
+      maxPrice: sql<string>`max(${ranked.price})::text`,
+    }).from(ranked);
+    return row.sampleCount ? row : undefined;
   };
+  let sample: Awaited<ReturnType<typeof fetchPrices>>;
 
   const safeTitlePattern = cleanTitle ? cleanTitle.replace(/[%_\\]/g, "\\$&") : "";
 
   // Stage 1: Try matching BOTH title AND category
   if (cleanTitle && cleanTitle.length >= 2 && cleanCategory) {
-    soldItems = await fetchPrices(
+    sample = await fetchPrices(
       and(
         eq(items.category, cleanCategory),
         or(
@@ -1417,54 +1380,25 @@ export async function getSuggestedPrice(options: { category?: string; title?: st
         )
       )
     );
-    if (soldItems.length > 0) matchedBy = "title_and_category";
+    if (sample) matchedBy = "title_and_category";
   }
 
   // Stage 2: Fall back to matching Title across all categories
-  if (soldItems.length === 0 && cleanTitle && cleanTitle.length >= 2) {
-    soldItems = await fetchPrices(
+  if (!sample && cleanTitle && cleanTitle.length >= 2) {
+    sample = await fetchPrices(
       or(
         sql`to_tsvector('english', ${items.title} || ' ' || coalesce(${items.description}, '')) @@ plainto_tsquery('english', ${cleanTitle})`,
         ilike(items.title, `%${safeTitlePattern}%`)
       )
     );
-    if (soldItems.length > 0) matchedBy = "title";
+    if (sample) matchedBy = "title";
   }
 
   // Stage 3: Fall back to matching Category alone
-  if (soldItems.length === 0 && cleanCategory) {
-    soldItems = await fetchPrices(eq(items.category, cleanCategory));
-    if (soldItems.length > 0) matchedBy = "category";
+  if (!sample && cleanCategory) {
+    sample = await fetchPrices(eq(items.category, cleanCategory));
+    if (sample) matchedBy = "category";
   }
 
-  if (soldItems.length === 0) {
-    return { suggestedPrice: null, sampleCount: 0, matchedBy: null };
-  }
-
-  // Parse numeric values and sort ascending
-  const prices = soldItems
-    .map((i) => parseFloat(i.amount))
-    .filter((p) => !isNaN(p) && p > 0)
-    .sort((a, b) => a - b);
-
-  if (prices.length === 0) {
-    return { suggestedPrice: null, sampleCount: 0, matchedBy: null };
-  }
-
-  // Calculate Median
-  const n = prices.length;
-  let median: number;
-  if (n % 2 === 1) {
-    median = prices[Math.floor(n / 2)];
-  } else {
-    median = (prices[n / 2 - 1] + prices[n / 2]) / 2;
-  }
-
-  return {
-    suggestedPrice: median.toFixed(2),
-    sampleCount: n,
-    minPrice: prices[0].toFixed(2),
-    maxPrice: prices[n - 1].toFixed(2),
-    matchedBy,
-  };
+  return sample ? { ...sample, matchedBy } : { suggestedPrice: null, sampleCount: 0, matchedBy: null };
 }

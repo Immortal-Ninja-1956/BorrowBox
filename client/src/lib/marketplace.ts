@@ -6,7 +6,8 @@ export const categories = [
   "Sports",
   "Other",
 ];
-export const conditions = ["New", "Like New", "Good", "Fair", "Poor"] as const;
+import { conditions } from "@shared/validation";
+export { conditions };
 export const sorts = {
   newest: "Newest first",
   oldest: "Oldest first",

@@ -197,6 +197,63 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
     await expect(resolve(latest.version)).rejects.toThrow();
   });
 
+  it("validates writes and pagination before persistence and enforces DB backstops", async () => {
+    const f = await fixture();
+    const id = f.itemId;
+    for (const call of [
+      () => f.sell.items.update({id,title:"   "}),
+      () => f.sell.items.update({id,category:"x".repeat(101)}),
+      () => f.sell.items.create({title:" ",amount:"10"}),
+      () => f.buy.items.report({itemId:id,reason:"x".repeat(101)}),
+      () => f.buy.items.report({itemId:id,reason:"   "}),
+      () => f.buy.reviews.create({...f.key,rating:3.5}),
+      () => f.buy.items.getAll({limit:1.1}),
+      () => f.buy.items.getAll({offset:0.1}),
+      () => f.buy.deals.getById({id:-1}),
+      () => f.third.admin.banUser({userId:f.buyer.id,isBanned:2 as 1}),
+    ]) await expect(call()).rejects.toMatchObject({code:"BAD_REQUEST"});
+    await f.sell.items.update({id,condition:"Poor", title:"  学习  "});
+    expect(await f.item()).toMatchObject({title:"学习",condition:"Poor"});
+    await expect(sql`UPDATE items SET title=' ' WHERE id=${id}`).rejects.toMatchObject({code:"23514"});
+    await expect(sql`UPDATE users SET "isBanned"=2 WHERE id=${f.buyer.id}`).rejects.toMatchObject({code:"23514"});
+    await expect(sql`INSERT INTO reviews ("dealId","reviewerId","revieweeId",rating,role)
+      VALUES (${f.dealId},${f.buyer.id},${f.seller.id},6,'buyer')`).rejects.toMatchObject({code:"23514"});
+  });
+
+  it("serializes reviews and full recomputation, excludes incomplete handovers and uses only paid snapshots", async () => {
+    const f = await fixture();
+    const userId = f.seller.id;
+    const profile = () => f.buy.user.getPublicProfileById({userId});
+    const stored = async () => (await sql`SELECT "trustScore" AS score FROM users WHERE id=${userId}`)[0].score;
+    expect(await stored()).toBeNull();
+    expect((await profile()).trustScore).toEqual({averageRating:null,trustScore:null,totalReviews:0});
+    const category = randomUUID();
+    const price = () => f.buy.items.getPriceSuggestion({category});
+    await f.sell.items.update({id:f.itemId,category, amount:"900.00"});
+    await f.deliver();
+    expect((await profile()).completedDealsCount).toBe(0);
+    await f.buy.deals.confirmDelivery(f.key);
+    expect((await profile()).completedDealsCount).toBe(0);
+    await f.buy.deals.markPaid(f.key);
+    await sql`INSERT INTO deals ("itemId","sellerId","buyerId",amount,status)
+      VALUES (${f.itemId},${userId},${f.buyer.id},1,'CANCELLED'),(${f.itemId},${userId},${f.buyer.id},10000,'CANCELLED')`;
+    await sql`INSERT INTO items ("sellerId",title,category,amount,status) VALUES (${userId},'No sale',${category},999,'SOLD')`;
+    expect(await price()).toMatchObject({sampleCount:1,suggestedPrice:"150.25"});
+    const {itemId} = await f.sell.items.create({title:"Second book",amount:"150.26",category,condition:"Poor"});
+    const key = await f.buy.deals.create({itemId});
+    await f.sell.deals.updateStatus({...key,status:"DELIVERED"});
+    await f.buy.deals.confirmDelivery(key);
+    await f.buy.deals.markPaid(key);
+    await Promise.all([f.buy.reviews.create({...f.key,rating:2}), f.buy.reviews.create({...key,rating:5}),
+      f.third.admin.recomputeTrustScores()]);
+    expect(await stored()).toBe("3.50");
+    expect(await profile()).toMatchObject({completedDealsCount:2,trustScore:{totalReviews:2,averageRating:"3.5",trustScore:"3.50"}});
+    expect(await price()).toMatchObject({sampleCount:2,suggestedPrice:"150.26",minPrice:"150.25",maxPrice:"150.26"});
+    await sql`UPDATE users SET "trustScore"=1 WHERE id=${userId}`;
+    await f.third.admin.recomputeTrustScores();
+    expect(await stored()).toBe("3.50");
+  });
+
   async function fixture() {
     const [seller, buyer, other] = await sql`
       INSERT INTO users (name,email,"upiId","upiName",role) VALUES
@@ -548,6 +605,7 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
         for (const statement of migration.sql) await tx.unsafe(statement);
       });
       const legacy = await old`SELECT * FROM users ORDER BY id`;
+      expect(legacy[1].trustScore).toBeNull();
       expect(legacy[0]).toMatchObject({ whatsappVerified: 0, whatsappOtp: null, whatsappOtpExpiresAt: null });
       expect(legacy.map(u => u.providerId)).toEqual([null, null, null]);
       expect(legacy[1]).toMatchObject({ id: 2, role: "admin", email: "Admin@vitstudent.ac.in" });

@@ -72,7 +72,7 @@ import { generatePin, generateDealTag } from "./pin";
 import { canCompleteDeal } from "../shared/dealLifecycle";
 import { ownedPhoto } from "./media";
 import { checkTextModeration } from "./moderation";
-import { isValidCurrencyFormat } from "../shared/currency";
+import { conditions, listingFields, recordId, requiredText, textField, upiId, upiName } from "../shared/validation";
 
 async function listingPhoto(owner: number, input: { imageUrl?: string; mediaId?: string }, current?: string | null) {
   // An unchanged legacy URL stays on its original listing. It cannot be
@@ -107,15 +107,8 @@ export const appRouter = router({
     updateProfile: protectedProcedure
       .input(
         z.object({
-          upiId: z
-            .string()
-            .max(64, "UPI ID must be 64 characters or fewer")
-            .regex(
-              /^[a-zA-Z0-9._-]+@[a-zA-Z0-9]+$/,
-              "Invalid UPI ID format (e.g. name@upi)"
-            )
-            .optional(),
-          upiName: z.string().max(80).optional(),
+          upiId: upiId.optional(),
+          upiName: upiName.optional(),
           whatsapp: z.string().max(40).optional(),
         })
       )
@@ -143,7 +136,7 @@ export const appRouter = router({
     }),
 
     getProfileById: protectedProcedure
-      .input(z.object({ userId: z.number(), itemId: z.number().int().positive().optional() }))
+      .input(z.object({ userId: recordId, itemId: recordId.optional() }))
       .query(async ({ ctx, input }) => {
         const user = await getUserById(input.userId);
         if (!user) return null;
@@ -158,7 +151,7 @@ export const appRouter = router({
       }),
 
     getPublicProfileById: publicProcedure
-      .input(z.object({ userId: z.number() }))
+      .input(z.object({ userId: recordId }))
       .query(async ({ input }) => {
         const user = await getUserById(input.userId);
         if (!user) return null;
@@ -205,18 +198,10 @@ export const appRouter = router({
     create: protectedProcedure
       .input(
         z.object({
-          title: z.string().min(1).max(255, "Title must be 255 characters or fewer"),
-          description: z.string().max(4000, "Description is too long").optional(),
-          amount: z
-            .string()
-            .min(1)
-            .refine(val => isValidCurrencyFormat(val), "Price must be a valid positive currency amount up to 2 decimal places (e.g. 150 or 150.50)"),
-          imageUrl: z.string().max(2048).optional(),
+          ...listingFields.shape,
+          condition: listingFields.shape.condition.default("Good"),
+          imageUrl: textField(2048).optional(),
           mediaId: z.uuid().optional(),
-          category: z.string().optional(),
-          condition: z
-            .enum(["New", "Like New", "Good", "Fair"])
-            .default("Good"),
         })
       )
       .mutation(async ({ ctx, input }) => {
@@ -281,26 +266,26 @@ export const appRouter = router({
       }),
 
     getById: publicProcedure.output(view.listing.nullable())
-      .input(z.object({ id: z.number() }))
+      .input(z.object({ id: recordId }))
       .query(async ({ input }) => await getItemById(input.id)),
 
     getBySeller: publicProcedure.output(view.listing.array())
-      .input(z.object({ sellerId: z.number() }))
+      .input(z.object({ sellerId: recordId }))
       .query(async ({ input }) => await getItemsBySellerId(input.sellerId)),
 
     getAll: publicProcedure
       .input(
         z
           .object({
-            limit: z.number().min(1).max(100).default(12),
-            offset: z.number().min(0).default(0),
+            limit: z.number().int().min(1).max(100).default(12),
+            offset: z.number().int().min(0).max(2147483647).default(0),
             search: z.string().optional(),
-            category: z.string().optional(),
-            sellerId: z.number().optional(),
+            category: textField(100).optional(),
+            sellerId: recordId.optional(),
             sortBy: z.string().optional(),
             minPrice: z.number().min(0).max(99999999.99).optional(),
             maxPrice: z.number().min(0).max(99999999.99).optional(),
-            conditions: z.array(z.enum(["New", "Like New", "Good", "Fair", "Poor"])).max(5).optional(),
+            conditions: z.array(z.enum(conditions)).max(5).optional(),
           })
           .optional()
       )
@@ -336,19 +321,10 @@ export const appRouter = router({
     update: protectedProcedure
       .input(
         z.object({
-          id: z.number(),
-          title: z.string().max(255, "Title must be 255 characters or fewer").optional(),
-          description: z.string().max(4000, "Description is too long").optional(),
-          amount: z
-            .string()
-            .optional()
-            .refine(val => val === undefined || isValidCurrencyFormat(val), "Price must be a valid positive currency amount up to 2 decimal places (e.g. 150 or 150.50)"),
-          imageUrl: z.string().max(2048).optional(),
+          id: recordId,
+          ...listingFields.partial().shape,
+          imageUrl: textField(2048).optional(),
           mediaId: z.uuid().optional(),
-          category: z.string().optional(),
-          condition: z
-            .enum(["New", "Like New", "Good", "Fair"])
-            .optional(),
         })
       )
       .mutation(async ({ ctx, input }) => {
@@ -428,7 +404,7 @@ export const appRouter = router({
       }),
 
     delete: protectedProcedure
-      .input(z.object({ id: z.number() }))
+      .input(z.object({ id: recordId }))
       .mutation(async ({ ctx, input }) => {
         const item = await getItemById(input.id);
         if (!item || item.sellerId !== ctx.user.id)
@@ -440,9 +416,9 @@ export const appRouter = router({
     report: protectedProcedure
       .input(
         z.object({
-          itemId: z.number(),
-          reason: z.string().min(1),
-          description: z.string().optional(),
+          itemId: recordId,
+          reason: requiredText(100),
+          description: textField(4000).optional(),
         })
       )
       .mutation(async ({ ctx, input }) => {
@@ -469,8 +445,8 @@ export const appRouter = router({
     getPriceSuggestion: publicProcedure
       .input(
         z.object({
-          category: z.string().optional(),
-          title: z.string().optional(),
+          category: textField(100).optional(),
+          title: textField(255).optional(),
         })
       )
       .query(async ({ input }) => {
@@ -483,7 +459,7 @@ export const appRouter = router({
     create: protectedProcedure
       .input(
         z.object({
-          itemId: z.number(),
+          itemId: recordId,
         })
       )
       .mutation(async ({ ctx, input }) => {
@@ -539,7 +515,7 @@ export const appRouter = router({
       }),
 
     getById: protectedProcedure
-      .input(z.object({ id: z.number() }))
+      .input(z.object({ id: recordId }))
       .query(async ({ ctx, input }) => {
         const deal = await getDealById(input.id);
         if (!deal) {
@@ -558,7 +534,7 @@ export const appRouter = router({
       }),
 
     getByItem: protectedProcedure
-      .input(z.object({ itemId: z.number() }))
+      .input(z.object({ itemId: recordId }))
       .query(async ({ ctx, input }) => {
         const allDeals = await getDealsByItemId(input.itemId);
         if (allDeals.length === 0) return [];
@@ -589,7 +565,7 @@ export const appRouter = router({
     updateStatus: protectedProcedure
       .input(
         z.object({
-          dealId: z.number(),
+          dealId: recordId,
           status: z.enum(["OPEN", "Shipped", "DELIVERED"]),
           recoveryVersion: z.string().datetime().optional(),
         })
@@ -615,7 +591,7 @@ export const appRouter = router({
       }),
 
     confirmDelivery: protectedProcedure
-      .input(z.object({ dealId: z.number() }))
+      .input(z.object({ dealId: recordId }))
       .mutation(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
@@ -643,7 +619,7 @@ export const appRouter = router({
       }),
 
     getEvents: protectedProcedure
-      .input(z.object({ dealId: z.number() }))
+      .input(z.object({ dealId: recordId }))
       .query(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
@@ -655,7 +631,7 @@ export const appRouter = router({
       }),
 
     markPaid: protectedProcedure
-      .input(z.object({ dealId: z.number() }))
+      .input(z.object({ dealId: recordId }))
       .mutation(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
@@ -674,7 +650,7 @@ export const appRouter = router({
       }),
 
     cancel: protectedProcedure
-      .input(z.object({ dealId: z.number() }))
+      .input(z.object({ dealId: recordId }))
       .mutation(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
@@ -708,7 +684,7 @@ export const appRouter = router({
       }),
 
     getUpiQrCode: protectedProcedure
-      .input(z.object({ dealId: z.number() }))
+      .input(z.object({ dealId: recordId }))
       .query(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
@@ -720,13 +696,13 @@ export const appRouter = router({
     // ─── PIN-based deal completion procedures ─────────────────────────────
 
     getMyDealPin: protectedProcedure
-      .input(z.object({ dealId: z.number() }))
+      .input(z.object({ dealId: recordId }))
       .query(({ ctx, input }) => revealDealPin(input.dealId, ctx.user.id)),
 
     confirmWithPin: protectedProcedure
       .input(
         z.object({
-          dealId: z.number(),
+          dealId: recordId,
           pin: z.string().regex(/^\d{6}$/, "PIN must be exactly 6 digits"),
         })
       )
@@ -738,7 +714,7 @@ export const appRouter = router({
     submitUtr: protectedProcedure
       .input(
         z.object({
-          dealId: z.number(),
+          dealId: recordId,
           utr: z.string().regex(/^\d{12}$/, "UTR must be exactly 12 digits"),
         })
       )
@@ -776,7 +752,7 @@ export const appRouter = router({
       }),
 
     raiseDispute: protectedProcedure
-      .input(z.object({ dealId: z.number() }))
+      .input(z.object({ dealId: recordId }))
       .mutation(async ({ ctx, input }) => {
         const deal = await getDealRawById(input.dealId);
         if (!deal)
@@ -804,9 +780,9 @@ export const appRouter = router({
     create: protectedProcedure
       .input(
         z.object({
-          dealId: z.number(),
-          rating: z.number().min(1).max(5),
-          comment: z.string().max(2000, "Review comment cannot exceed 2000 characters").optional(),
+          dealId: recordId,
+          rating: z.number().int().min(1).max(5),
+          comment: textField(2000).optional(),
         })
       )
       .mutation(async ({ ctx, input }) => {
@@ -864,7 +840,7 @@ export const appRouter = router({
       }),
 
     getByDeal: protectedProcedure
-      .input(z.object({ dealId: z.number() }))
+      .input(z.object({ dealId: recordId }))
       .query(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
@@ -879,7 +855,7 @@ export const appRouter = router({
       }),
 
     getByUser: publicProcedure
-      .input(z.object({ userId: z.number() }))
+      .input(z.object({ userId: recordId }))
       .query(async ({ input }) => {
         const reviews = await getUserReviews(input.userId);
         const trustScore = await getUserTrustScore(input.userId);
@@ -889,7 +865,7 @@ export const appRouter = router({
 
   messages: router({
     getByDealId: protectedProcedure.output(view.message.array())
-      .input(z.object({ dealId: z.number() }))
+      .input(z.object({ dealId: recordId }))
       .query(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
@@ -904,7 +880,7 @@ export const appRouter = router({
       }),
 
     send: protectedProcedure
-      .input(z.object({ dealId: z.number(), text: z.string().min(1).max(2000, "Message must be 2000 characters or fewer") }))
+      .input(z.object({ dealId: recordId, text: requiredText(2000) }))
       .mutation(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
@@ -932,8 +908,8 @@ export const appRouter = router({
       .input(
         z
           .object({
-            limit: z.number().min(1).max(200).default(100),
-            offset: z.number().min(0).default(0),
+            limit: z.number().int().min(1).max(200).default(100),
+            offset: z.number().int().min(0).max(2147483647).default(0),
           })
           .optional()
       )
@@ -941,27 +917,27 @@ export const appRouter = router({
         return await getAllUsersAdmin({ limit: input?.limit, offset: input?.offset });
       }),
     banUser: adminProcedure
-      .input(z.object({ userId: z.number(), isBanned: z.union([z.literal(0), z.literal(1)]) }))
+      .input(z.object({ userId: recordId, isBanned: z.union([z.literal(0), z.literal(1)]) }))
       .mutation(async ({ ctx, input }) => {
         await updateUserBanStatus(input.userId, input.isBanned, ctx.user.id);
         return { success: true };
       }),
     deleteItem: adminProcedure
-      .input(z.object({ itemId: z.number() }))
+      .input(z.object({ itemId: recordId }))
       .mutation(async ({ ctx, input }) => {
         await removeListingAsAdmin(input.itemId, ctx.user.id);
         return { success: true };
       }),
     frozenDeals: adminProcedure.query(({ctx}) => getFrozenDeals(ctx.user.id)),
     resolveByCancellation: adminProcedure
-      .input(z.object({dealId:z.number().int().positive(),status:z.enum(["DISPUTED","NEEDS_ATTENTION"]),
+      .input(z.object({dealId:recordId,status:z.enum(["DISPUTED","NEEDS_ATTENTION"]),
         version:z.string().datetime(), reason:z.string().trim().min(1).max(500)}))
       .mutation(async ({ctx,input}) => {
         await cancelDealAsAdmin(input.dealId, ctx.user.id, input);
         return { success: true };
       }),
     deleteDeal: adminProcedure
-      .input(z.object({ dealId: z.number() }))
+      .input(z.object({ dealId: recordId }))
       .mutation(async ({ ctx, input }) => {
         await cancelDealAsAdmin(input.dealId, ctx.user.id);
         return { success: true };
@@ -970,8 +946,8 @@ export const appRouter = router({
       .input(
         z
           .object({
-            limit: z.number().min(1).max(200).default(100),
-            offset: z.number().min(0).default(0),
+            limit: z.number().int().min(1).max(200).default(100),
+            offset: z.number().int().min(0).max(2147483647).default(0),
           })
           .optional()
       )
@@ -981,7 +957,7 @@ export const appRouter = router({
     updateReportStatus: adminProcedure
       .input(
         z.object({
-          reportId: z.number(),
+          reportId: recordId,
           status: z.enum(["OPEN", "RESOLVED", "DISMISSED"]),
         })
       )
@@ -998,7 +974,7 @@ export const appRouter = router({
     updateRejectionStatus: adminProcedure
       .input(
         z.object({
-          rejectionId: z.number(),
+          rejectionId: recordId,
           status: z.literal("DISMISSED"),
         })
       )
@@ -1007,7 +983,7 @@ export const appRouter = router({
         return { success: true };
       }),
     approveRejection: adminProcedure
-      .input(z.object({ rejectionId: z.number() }))
+      .input(z.object({ rejectionId: recordId }))
       .mutation(async ({ ctx, input }) => {
         const newItemId = await approveRejectionAndCreateItem(input.rejectionId, ctx.user.id);
         return { success: true, itemId: newItemId };

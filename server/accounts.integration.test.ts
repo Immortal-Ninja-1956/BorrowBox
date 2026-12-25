@@ -285,7 +285,7 @@ describe.skipIf(!url)("PostgreSQL authentication and account lifecycle", () => {
       const report = "items.report";
       const post = async (token: string, paths = [report]) => {
         const inputs = paths.map(path => ({ json: path === report
-          ? { itemId: -1, reason: "fixture", userId: 9876 } : { dealId: -1 } }));
+          ? { itemId: 2147483647, reason: "fixture", userId: 9876 } : { dealId: 2147483647 } }));
         const batch = paths.length > 1;
         const response = await fetch(api + paths.join(",") + (batch ? "?batch=1" : ""), {
           method: "POST", headers: {

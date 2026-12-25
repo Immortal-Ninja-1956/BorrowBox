@@ -1,5 +1,6 @@
 import {
   boolean,
+  check,
   serial,
   pgEnum,
   pgTable,
@@ -50,8 +51,9 @@ export const users = pgTable("users", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().$onUpdate(() => new Date()).notNull(),
   lastSignedIn: timestamp("lastSignedIn").defaultNow().notNull(),
-  trustScore: decimal("trustScore", { precision: 5, scale: 2 }).default("5.00").notNull(),
+  trustScore: decimal("trustScore", { precision: 5, scale: 2 }),
 }, table => [
+  check("users_ban_flag", sql`${table.isBanned} in (0,1)`),
   uniqueIndex("users_normalized_email").on(sql`lower(btrim(${table.email}))`),
 ]);
 
@@ -82,6 +84,8 @@ export const items = pgTable("items", {
   deletedAt: timestamp("deletedAt"),
 }, (table) => {
   return {
+    valid: check("items_valid", sql`${table.title} ~ '[^[:space:]]' AND ${table.amount} > 0 AND ${table.amount} <> 'NaN'
+      AND char_length(${table.description}) <= 4000 AND (${table.category} IS NULL OR ${table.category} ~ '[^[:space:]]')`),
     statusCreatedAtIdx: index("status_createdAt_idx").on(table.status, table.createdAt),
     sellerIdStatusIdx: index("items_sellerId_status_idx").on(table.sellerId, table.status),
     categoryStatusCreatedAtIdx: index("items_category_status_createdAt_idx").on(table.category, table.status, table.createdAt),
@@ -146,7 +150,11 @@ export const reviews = pgTable("reviews", {
   comment: text("comment"),
   role: reviewRoleEnum("role").notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
-}, t => ({ once: uniqueIndex("reviews_once").on(t.dealId, t.reviewerId) }));
+}, t => ({
+  once: uniqueIndex("reviews_once").on(t.dealId, t.reviewerId),
+  recipient: index("reviews_by_recipient").on(t.revieweeId),
+  valid: check("reviews_valid", sql`${t.rating} between 1 and 5 AND char_length(${t.comment}) <= 2000`),
+}));
 
 export type Review = typeof reviews.$inferSelect;
 export type InsertReview = typeof reviews.$inferInsert;
@@ -181,6 +189,7 @@ export const item_reports = pgTable("item_reports", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 }, (table) => {
   return {
+    valid: check("reports_valid", sql`${table.reason} ~ '[^[:space:]]' AND char_length(${table.description}) <= 4000`),
     once: uniqueIndex("reports_once").on(table.itemId, table.reporterId).where(sql`NOT ${table.securityAlert}`),
     statusIdx: index("item_reports_status_idx").on(table.status),
   };

@@ -19,7 +19,7 @@ export const listing = z.object({
   createdAt: z.date(), updatedAt: z.date(),
 });
 export const marketplace = listing.extend({
-  sellerName: z.string(), sellerTrustScore: z.string(), sellerWhatsappVerified: z.number(),
+  sellerName: z.string(), sellerTrustScore: z.string().nullable(), sellerWhatsappVerified: z.number(),
 });
 export const publicReview = z.object({
   id: z.number(), rating: z.number(), comment: z.string().nullable(),

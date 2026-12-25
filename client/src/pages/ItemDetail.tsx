@@ -446,6 +446,7 @@ function ReportListingModal({
             </label>
             <Textarea
               id="details"
+              maxLength={4000}
               placeholder="Provide more context..."
               value={description}
               onChange={e => setDescription(e.target.value)}

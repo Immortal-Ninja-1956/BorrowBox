@@ -1,4 +1,4 @@
-import { isValidCurrencyFormat } from "@shared/currency";
+import { listingFields } from "@shared/validation";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -35,6 +35,7 @@ const conditionMetadata = [
   { name: "Like New", desc: "Excellent condition, barely used" },
   { name: "Good", desc: "Fully functional, minor wear & tear" },
   { name: "Fair", desc: "Visible wear, still works" },
+  { name: "Poor", desc: "Heavy wear or repairs needed" },
 ] as const;
 
 const BANNED_KEYWORDS = [
@@ -70,7 +71,7 @@ export interface ItemFormData {
   description: string;
   amount: string;
   category: string;
-  condition?: "New" | "Like New" | "Good" | "Fair";
+  condition?: "New" | "Like New" | "Good" | "Fair" | "Poor";
   imageUrl?: string;
   mediaId?: string;
 }
@@ -166,11 +167,11 @@ export default function ItemForm({
     if (busy) return;
     const issues: Record<string, string> = {};
     if (step === 1) {
-      if (!data.title.trim()) issues.title = "Enter the item name.";
+      if (!listingFields.shape.title.safeParse(data.title).success) issues.title = "Enter the item name.";
       else if (containsBannedKeywords(data.title))
         issues.title =
           "The title contains a restricted item. Check the campus rules.";
-      if (!isValidCurrencyFormat(data.amount))
+      if (!listingFields.shape.amount.safeParse(data.amount).success)
         issues.amount =
           "Enter ₹0.01 to ₹9,99,99,999.99 with up to two decimal places.";
     }
@@ -334,18 +335,6 @@ export default function ItemForm({
             <fieldset>
               <legend className={label}>Condition</legend>
               <div className="grid gap-2 sm:grid-cols-2">
-                {mode === "edit" && initialData?.condition === undefined && (
-                  <label className={option}>
-                    <input
-                      type="radio"
-                      className="size-4 shrink-0 accent-primary"
-                      name="condition"
-                      checked={data.condition === undefined}
-                      onChange={() => update({ condition: undefined })}
-                    />
-                    Poor (keep current condition)
-                  </label>
-                )}
                 {conditionMetadata.map(({ name, desc }) => (
                   <label key={name} className={option}>
                     <input

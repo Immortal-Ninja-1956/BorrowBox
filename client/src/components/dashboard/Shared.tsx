@@ -168,6 +168,7 @@ export function ReviewModal({
             <p className="text-sm text-muted-foreground">Comments (Optional)</p>
             <Textarea
               aria-label="Review comment"
+              maxLength={2000}
               placeholder="How was your experience?"
               value={comment}
               onChange={e => setComment(e.target.value)}

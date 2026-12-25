@@ -1,3 +1,4 @@
+import { upiId, upiName } from "@shared/validation";
 import { endSession } from "@/lib/sessionLifecycle";
 import { sessions } from "@/lib/sessionStore";
 import { useAuth } from "@/_core/hooks/useAuth";
@@ -102,12 +103,12 @@ export default function Profile() {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!formData.upiId.trim()) {
+    if (!upiId.safeParse(formData.upiId).success) {
       toast.error("Please enter your UPI ID");
       return;
     }
 
-    if (!formData.upiName.trim()) {
+    if (!upiName.safeParse(formData.upiName).success) {
       toast.error("Please enter your UPI name");
       return;
     }
@@ -188,7 +189,7 @@ export default function Profile() {
                 </h3>
                 <div className="flex items-center gap-3 bg-muted p-4 rounded-lg">
                   <div className="text-3xl font-bold text-foreground">
-                    {userReviewsData.trustScore.averageRating}
+                    {userReviewsData.trustScore.averageRating ?? "Unrated"}
                   </div>
                   <div>
                     <StarRating
@@ -228,7 +229,7 @@ export default function Profile() {
                 </label>
                 <Input
                   required
-                  id="upiId"
+                  id="upiId" maxLength={64}
                   name="upiId"
                   value={formData.upiId}
                   onChange={handleChange}
@@ -250,7 +251,7 @@ export default function Profile() {
                 </label>
                 <Input
                   required
-                  id="upiName"
+                  id="upiName" maxLength={80}
                   name="upiName"
                   value={formData.upiName}
                   onChange={handleChange}

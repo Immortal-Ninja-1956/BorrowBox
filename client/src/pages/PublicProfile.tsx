@@ -232,6 +232,7 @@ export default function PublicProfile() {
               <p className="text-sm font-bold text-muted-foreground uppercase tracking-widest mb-3">
                 Trust Score
               </p>
+              {profile.trustScore.averageRating === null ? <p>Unrated</p> : <>
               <div className="flex items-center gap-2 mb-2">
                 <span className="text-5xl font-bold text-foreground tracking-tighter">
                   {profile.trustScore.averageRating}
@@ -245,7 +246,7 @@ export default function PublicProfile() {
                 disabled
                 size={20}
                 className="mb-2"
-              />
+              /></>}
               <p className="text-xs font-medium text-muted-foreground bg-muted px-3 py-1 rounded-full">
                 {profile.trustScore.totalReviews} Reviews •{" "}
                 {profile.completedDealsCount} Deals

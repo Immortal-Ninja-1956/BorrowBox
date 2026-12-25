@@ -103,8 +103,7 @@ export default function EditPost() {
         description: item.description || "",
         amount: String(item.amount),
         category: item.category || "Other",
-        // Older listings may use Poor. Omit it to preserve the stored value.
-        condition: item.condition === "Poor" ? undefined : item.condition,
+        condition: item.condition,
         imageUrl: item.imageUrl || "",
       }}
       onSubmit={handleSubmit}
