@@ -1,7 +1,27 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
-const { seal, open } = require("./portable-backup.cjs");
+const { seal, open, prompt } = require("./portable-backup.cjs");
+const { PassThrough } = require("node:stream");
+
+test("private prompt reopens for confirmation, hides input and rejects pipes", async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const modes = [];
+  input.setRawMode = mode => modes.push(mode);
+  output.isTTY = true;
+  await assert.rejects(prompt("test", input, output, output));
+  input.isTTY = true;
+  for (const i of [1, 2]) {
+    const response = prompt("test", input, output, output);
+    input.write("X".repeat(32) + "\r");
+    assert.equal((await response).length, 32);
+    assert.equal(input.isPaused(), true);
+    assert.equal(modes.length, i * 2);
+  }
+  assert.deepEqual(modes,[true,false,true,false]);
+  assert.equal(output.read().toString().includes("X"),false);
+});
 
 test("portable snapshot validates both authenticated content and dump digest", () => {
   const dump = Buffer.from("PGDMP fixture");

@@ -62,15 +62,14 @@ function source() {
   return { dump: read("BorrowBox-application-v1.dpapi"), manifest: read("validation.dpapi") };
 }
 
-async function prompt(label) {
-  const input = process.stdin;
-  if (!input.isTTY || !process.stderr.isTTY || !process.stdout.isTTY) throw Error();
+async function prompt(label, input = process.stdin, output = process.stderr, stdout = process.stdout) {
+  if (!input.isTTY || !output.isTTY || !stdout.isTTY) throw Error();
   // Printable ASCII avoids keyboard normalization differences during recovery.
   const buffer = Buffer.alloc(256);
   let n = 0;
   input.setRawMode(true);
   try {
-    process.stderr.write(label + " (hidden) ");
+    output.write(label + " (hidden) ");
     return await new Promise((resolve, reject) => {
       const onData = chunk => {
         for (const b of chunk) {
@@ -87,12 +86,13 @@ async function prompt(label) {
         }
       };
       input.on("data", onData);
+      input.resume();
     });
   } finally {
     buffer.fill(0);
     input.setRawMode(false);
     input.pause();
-    process.stderr.write("\n");
+    output.write("\n");
   }
 }
 
