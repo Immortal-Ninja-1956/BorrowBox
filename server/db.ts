@@ -15,6 +15,7 @@ import type {
   InsertItemRejection,
   InsertImageVisionCache,
 } from "../drizzle/schema";
+import { boundedTransaction, transactionPool } from "./transactionPool";
 import { databaseSocket } from "./databaseSocket";
 
 import { parseCurrencyAmount } from "../shared/currency";
@@ -53,8 +54,8 @@ async function connectDatabase() {
         onnotice: () => {},
       };
       pool = postgres(options);
-      await probe(pool`SELECT 1`, 6000);
-      const db = drizzle(pool);
+      await probe(boundedTransaction(pool, async tx => tx`SELECT 1`), 6000);
+      const db = drizzle(transactionPool(pool));
       client = pool;
       return db;
     } catch {
@@ -83,7 +84,7 @@ export function databaseReady() {
   // Do not enqueue more work or open a second cancellation connection on
   // a stalled network. Startup probes instead discard their entire pool.
   const pool = client;
-  const query = pool`SELECT 1`.finally(() => {
+  const query = boundedTransaction(pool, async tx => tx`SELECT 1`).finally(() => {
     if (client === pool) checking = undefined;
   });
   checking = probe(query, 2000).then(() => true, () => false);

@@ -31,7 +31,7 @@ if (url.protocol !== "postgresql:" || url.hostname !== "127.0.0.1" || !url.port 
 const admin = postgres(url.href, { max: 1 });
 const name = "release_" + randomUUID().replaceAll("-", "");
 const secret = () => randomBytes(32).toString("hex");
-let created = false;
+let created = false, roleCreated = false;
 try {
   await admin`CREATE DATABASE ${admin(name)}`;
   created = true;
@@ -39,13 +39,26 @@ try {
   const client = postgres(url.href);
   try {
     await migrate(drizzle(client), { migrationsFolder: "./drizzle" });
+    // Never reuse or change an existing cluster role.
+    const password = secret();
+    await client.unsafe("CREATE ROLE borrowbox_runtime LOGIN PASSWORD '" + password + "'");
+    roleCreated = true;
+    await client.unsafe(readFileSync("ops/supabase/runtime.sql", "utf8")).simple();
+    url.username = "borrowbox_runtime";
+    url.password = password;
   } finally {
     await client.end();
   }
   url.hostname = "localhost";
-  const server = spawn(process.execPath, ["dist/index.js"], {
+  // Windows child.kill terminates without delivering POSIX signals. Exercise
+  // the same shutdown handler via IPC in the test child only.
+  const windows = process.platform === "win32";
+  const entry = windows ? ["--input-type=module", "-e",
+    "process.once('message', () => process.emit('SIGTERM')); await import('./dist/index.js');"]
+    : ["dist/index.js"];
+  const server = spawn(process.execPath, entry, {
     cwd: release,
-    stdio: "inherit",
+    stdio: windows ? ["ignore", "inherit", "inherit", "ipc"] : "inherit",
     env: {
       PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
       NODE_OPTIONS: "--dns-result-order=ipv4first",
@@ -71,7 +84,8 @@ try {
       console.log(path, response.status);
     }
   } finally {
-    server.kill("SIGTERM");
+    if (windows && server.connected) server.send("shutdown");
+    else server.kill("SIGTERM");
     const [code] = await exit;
     if (code !== 0) throw new Error("Server did not shut down cleanly");
   }
@@ -79,6 +93,7 @@ try {
   try {
     if (created) await admin`DROP DATABASE ${admin(name)}`;
   } finally {
-    await admin.end();
+    try { if (roleCreated) await admin.unsafe("DROP ROLE borrowbox_runtime"); }
+    finally { await admin.end(); }
   }
 }

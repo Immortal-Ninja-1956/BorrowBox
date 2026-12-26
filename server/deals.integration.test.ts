@@ -1,3 +1,4 @@
+import { transactionPool } from "./transactionPool";
 import { cleanPhotos, registerPhoto } from "./media";
 import { checkSchema } from "./schemaCheck";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -49,6 +50,27 @@ describe.skipIf(!testUrl)("PostgreSQL deal lifecycle", () => {
       await admin?.end();
     }
   }, 30000);
+
+  it("enforces limits despite incorrect backend defaults and releases local settings", async () => {
+    const raw = postgres(process.env.DATABASE_URL!, { max: 1, connection: {
+      statement_timeout: 0, lock_timeout: 0, TimeZone: "Asia/Kolkata",
+    } });
+    const db = transactionPool(raw);
+    try {
+      const settings = "SELECT current_setting('statement_timeout') AS st, current_setting('lock_timeout') AS lt, current_setting('TimeZone') AS tz";
+      expect((await db.unsafe(settings))[0]).toMatchObject({ st: "15s", lt: "5s", tz: "UTC" });
+      await sql.begin(async holder => {
+        await holder.unsafe("SELECT pg_advisory_xact_lock(7331)");
+        await expect(db.begin(async tx => tx.unsafe("SELECT pg_advisory_xact_lock(7331)")))
+          .rejects.toMatchObject({ code: "55P03" });
+      });
+      await expect(Promise.resolve(db.unsafe("SELECT pg_sleep(17)")))
+        .rejects.toMatchObject({ code: "57014" });
+      expect((await raw.unsafe(settings))[0]).toMatchObject({ st: "0", lt: "0", tz: "Asia/Kolkata" });
+    } finally {
+      await raw.end({ timeout: 1 });
+    }
+  }, 35000);
 
   it("serializes duplicate actions, preserves independent alerts and allows a cancelled retry", async () => {
     const f = await fixture();
