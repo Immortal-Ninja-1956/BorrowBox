@@ -39,7 +39,7 @@ export default function ForgotPassword() {
       toast.error(error.message);
     } else {
       setSubmitted(true);
-      toast.success("Password reset link sent to your email!");
+      toast.success("Reset requested. Delivery is limited.");
     }
   };
 
@@ -51,8 +51,7 @@ export default function ForgotPassword() {
             Reset password
           </h1>
           <p className="text-muted-foreground mb-6 text-sm">
-            Enter your email address and we'll send you a link to reset your
-            password.
+            Recovery emails are currently limited. If you have linked your VIT Google account, you can also sign in with Google.
           </p>
 
           <form onSubmit={handleSubmit} className="space-y-4">
@@ -88,9 +87,8 @@ export default function ForgotPassword() {
             Check your email
           </h1>
           <p className="text-muted-foreground mb-6 text-sm">
-            We've sent a password reset link to{" "}
-            <strong className="text-foreground">{email}</strong>. Click the link
-            in the email to choose a new password.
+            If delivery is available, look for a reset link at{" "}
+            <strong className="text-foreground">{email}</strong>. Open it in this same browser to choose a new password.
           </p>
           <div className="bg-muted/50 border border-border/50 p-4 rounded-lg text-xs text-muted-foreground text-left mb-6 space-y-2">
             <div className="flex items-start gap-2">

@@ -37,16 +37,18 @@ const claims = z.object({
   sub: z.string().uuid(),
   session_id: z.string().uuid(),
   exp: z.number().int(),
+  amr: z.array(z.object({ method: z.string() })).optional(),
 });
 
 // The payload is only used after getUser has verified this exact bearer.
-function verifiedSessionHash(token: string, subject: string) {
+function verifiedSession(token: string, subject: string) {
   try {
     const parts = token.split(".");
     if (parts.length !== 3) invalid();
     const jwt = claims.parse(JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")));
     if (jwt.sub.toLowerCase() !== subject || jwt.exp <= Date.now() / 1000) invalid();
-    return hashToken("session:" + jwt.session_id.toLowerCase());
+    return { sessionHash: hashToken("session:" + jwt.session_id.toLowerCase()),
+      methods: jwt.amr?.map(entry => entry.method) ?? [] };
   } catch {
     return invalid();
   }
@@ -69,15 +71,29 @@ export async function authenticateSession(req: Request, revocationOnly = false) 
   // eligibility loss or provisioning failure. It grants no application access.
   if (revocationOnly) {
     if (typeof user.id !== "string") invalid();
-    return { sessionHash: verifiedSessionHash(token, user.id.toLowerCase()), user: null };
+    return { sessionHash: verifiedSession(token, user.id.toLowerCase()).sessionHash, user: null };
   }
   const { subject, email } = verifiedIdentity(user);
-  const sessionHash = verifiedSessionHash(token, subject);
+  const { sessionHash, methods } = verifiedSession(token, subject);
+  // Only Supabase-verified identity records can authorize a new account.
+  // Reject ambiguous OAuth sessions even when an email login already exists.
+  const oauth = methods.includes("oauth");
+  if (!oauth && !methods.some(m => ["password", "recovery", "otp"].includes(m))) invalid();
+  const identities = user.identities ?? [];
+  const google = identities.filter(i => i.provider === "google");
+  const data = google[0]?.identity_data;
+  const verifiedGoogle = oauth && google.length === 1 &&
+    identities.every(i => i.provider === "google" || i.provider === "email") &&
+    google[0].user_id?.toLowerCase() === subject && data?.email_verified === true &&
+    typeof data.email === "string" && data.email.toLowerCase() === email;
+  if (oauth && !verifiedGoogle) {
+    throw new PublicError({ code: "FORBIDDEN", message: "Use your verified VIT Google account." });
+  }
   try {
     if (await db.isTokenRevoked(hashToken(token)) || await db.isSessionRevoked(sessionHash)) {
       throw new PublicError({ code: "UNAUTHORIZED", message: "Session revoked. Sign in again." });
     }
-    const account = await resolveAccount(subject, email, user.user_metadata?.full_name);
+    const account = await resolveAccount(subject, email, user.user_metadata?.full_name, verifiedGoogle);
     return { user: account, sessionHash };
   } catch (error) {
     if (error instanceof PublicError) throw error;

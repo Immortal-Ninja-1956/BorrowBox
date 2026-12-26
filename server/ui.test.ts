@@ -35,16 +35,19 @@ describe("BorrowBox guest interface", () => {
     }
   });
 
-  it("provides labels and password manager hints on both forms", () => {
+  it("offers Google-only enrollment and accessible returning password login", () => {
     for (const register of [false, true]) {
       const html = renderPage(createElement(AccountAccess, { register }));
-      for (const id of register
-        ? ["name", "email", "password", "confirm"]
-        : ["email", "password"]) {
+      expect(html).toContain("Continue with Google");
+      if (register) {
+        expect(html).not.toContain("<input");
+        continue;
+      }
+      for (const id of ["email", "password"]) {
         expect(html).toContain('for="' + id + '"');
         expect(html).toContain('id="' + id + '"');
       }
-      expect(html).toContain(register ? "new-password" : "current-password");
+      expect(html).toContain("current-password");
     }
   });
 

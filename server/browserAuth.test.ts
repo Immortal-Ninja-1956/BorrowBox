@@ -35,6 +35,14 @@ it.each(["", "/project"])("uses project-scoped auth, sessions and recovery at ba
   const events: string[] = [];
   const { data } = auth.onAuthStateChange(event => { events.push(event); });
   try {
+    const oauth = await auth.signInWithOAuth({ provider: "google", options: {
+      skipBrowserRedirect: true, redirectTo: "https://borrowbox.invalid/login",
+    } });
+    const authorize = new URL(oauth.data.url!);
+    expect(authorize.pathname).toBe(base + "/auth/v1/authorize");
+    expect(authorize.searchParams.get("provider")).toBe("google");
+    expect(authorize.searchParams.get("code_challenge_method")?.toLowerCase()).toBe("s256");
+    expect(authorize.searchParams.get("code_challenge")).toBeTruthy();
     const login = await auth.signInWithPassword({ email: user.email, password: "synthetic" });
     expect(login.error).toBeNull();
     expect(events).toContain("SIGNED_IN");

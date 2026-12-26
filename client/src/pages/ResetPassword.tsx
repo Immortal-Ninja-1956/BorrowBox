@@ -26,13 +26,7 @@ export default function ResetPassword() {
   const [resetSuccess, setResetSuccess] = useState(false);
 
   useEffect(() => {
-    // When Supabase redirects the user back after clicking the reset link,
-    // the URL contains a hash fragment like:
-    //   /reset-password#access_token=...&type=recovery
-    //
-    // Supabase's client library automatically picks up this hash fragment
-    // via onAuthStateChange and fires a PASSWORD_RECOVERY event with a valid session.
-    // We listen for that event to know the user is authorized to reset their password.
+    // Supabase exchanges the PKCE recovery code in the requesting browser.
 
     const {
       data: { subscription },

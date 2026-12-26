@@ -54,7 +54,8 @@ describe.skipIf(!url)("PostgreSQL authentication and account lifecycle", () => {
     getUser.mockReset().mockImplementation(async token => {
       const { sub } = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString());
       return { data: { user: { id: sub, email: students.get(sub), email_confirmed_at: "2025-02-01T00:00:00Z",
-        user_metadata: { full_name: "Student", role: "admin" } } } };
+        identities: [{ provider: "google", user_id: sub, identity_data: { email: students.get(sub), email_verified: true } }],
+        user_metadata: { full_name: "Student", role: "admin", provider: "google" } } } };
     });
   });
 
@@ -63,9 +64,9 @@ describe.skipIf(!url)("PostgreSQL authentication and account lifecycle", () => {
     await ban(userId, flag, admin.id);
   }
 
-  function session(email = randomUUID() + "@vitstudent.ac.in", sub: string = randomUUID(), session_id = randomUUID()) {
+  function session(email = randomUUID() + "@vitstudent.ac.in", sub: string = randomUUID(), session_id = randomUUID(), method = "oauth") {
     students.set(sub, email);
-    const payload = Buffer.from(JSON.stringify({ sub, session_id, exp: 4102444800, nonce: randomUUID() })).toString("base64url");
+    const payload = Buffer.from(JSON.stringify({ sub, session_id, amr: [{method}], exp: 4102444800, nonce: randomUUID() })).toString("base64url");
     const token = "test." + payload + ".fixture";
     const login = async () => {
       const context = await createContext({ req: { headers: { authorization: "Bearer " + token } } } as Parameters<typeof createContext>[0]);
@@ -379,6 +380,29 @@ describe.skipIf(!url)("PostgreSQL authentication and account lifecycle", () => {
     await closeDbConnection();
     expect(await isTokenRevoked(hash)).toBe(true);
     expect(await isTokenRevoked(hashToken(randomUUID()))).toBe(false);
+  });
+
+  it("keeps email-only sign-in after a reviewed UUID mapping", async () => {
+    const existing = session(undefined, randomUUID(), randomUUID(), "password");
+    await sql`INSERT INTO users ("providerId", email, name, "isEmailVerified") VALUES (${existing.sub},${existing.email}, 'Student',1)`;
+    getUser.mockResolvedValueOnce({ data: { user: {
+      id: existing.sub, email: existing.email, email_confirmed_at: "2025-02-01T00:00:00Z",
+      identities: [{ provider: "email", user_id: existing.sub }],
+    } } });
+    const { user } = await existing.login();
+    expect((await session(existing.email, existing.sub).login()).user.id).toBe(user.id);
+    expect(await sql`SELECT id FROM users`).toHaveLength(1);
+  });
+
+  it("denies direct password provisioning and accepts linked Google/password sessions only for the same UUID", async () => {
+    const google = session();
+    const password = session(google.email, google.sub, randomUUID(), "password");
+    await expect(password.login()).rejects.toThrow(/Google/);
+    expect(await sql`SELECT id FROM users`).toHaveLength(0);
+    const {user} = await google.login();
+    expect((await password.login()).user.id).toBe(user.id);
+    await expect(session(google.email, randomUUID(), randomUUID(), "password").login()).rejects.toThrow(/review/);
+    expect(await sql`SELECT id FROM users`).toHaveLength(1);
   });
 
   it("serializes simultaneous first logins and never accepts metadata privileges", async () => {

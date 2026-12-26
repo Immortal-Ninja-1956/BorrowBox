@@ -88,3 +88,18 @@ it("rejects mismatched, expired or sessionless verified payloads", async () => {
   }
   expect(lookup).not.toHaveBeenCalled();
 });
+
+it.each([
+  [], [{ provider: "email" }],
+  [{ provider: "google", user_id: identity.id, identity_data: { email: identity.email, email_verified: false } }],
+  [{ provider: "google", user_id: randomUUID(), identity_data: { email: identity.email, email_verified: true } }],
+  [{ provider: "google", user_id: identity.id, identity_data: { email: "other@vitstudent.ac.in", email_verified: true } }],
+].map(identities => ({ identities })))("rejects missing or contradictory Google evidence (%#)", async fields => {
+  getUser.mockResolvedValue({ data: { user: { ...identity, ...fields,
+    user_metadata: { provider: "google", email_verified: true } } } });
+  const payload = Buffer.from(JSON.stringify({ sub: identity.id, exp: 4102444800,
+    session_id: randomUUID(), amr: [{method:"oauth"}] })).toString("base64url");
+  await expect(authenticateRequest({ headers: { authorization: "Bearer x." + payload + ".y" } } as Request))
+    .rejects.toMatchObject({ code: "FORBIDDEN" });
+  expect(lookup).not.toHaveBeenCalled();
+});

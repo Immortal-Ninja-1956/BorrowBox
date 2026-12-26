@@ -20,7 +20,7 @@ export const supabase = {
     }),
     autoRefreshToken: true,
     detectSessionInUrl: true,
-    flowType: "implicit",
+    flowType: "pkce",
     storageKey,
     storage: typeof window !== "undefined" ? window.localStorage : undefined,
     persistSession: true,

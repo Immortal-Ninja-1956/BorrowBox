@@ -27,7 +27,7 @@ export function reservation(email: string) {
   };
 }
 
-export async function resolveAccount(subject: string, email: string, fullName: unknown) {
+export async function resolveAccount(subject: string, email: string, fullName: unknown, googleRegistration: boolean) {
   const db = await getDb();
   if (!db) throw new Error("Database unavailable");
   return db.transaction(async tx => {
@@ -60,6 +60,7 @@ export async function resolveAccount(subject: string, email: string, fullName: u
       }).where(eq(users.id, account.id)).returning();
       return updated;
     }
+    if (!googleRegistration) deny("Use your VIT Google account to register.");
     const name = typeof fullName === "string" ? fullName.trim().replaceAll("\0", "") : "";
     const [created] = await tx.insert(users).values({
       ...verified, providerId: subject,

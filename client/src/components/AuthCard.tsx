@@ -84,11 +84,19 @@ export function AccountAccess({ register = false }: { register?: boolean }) {
     if (!isAuthenticated) return;
     const target = sessionStorage.getItem("redirect_after_login");
     sessionStorage.removeItem("redirect_after_login");
-    toast.success(register ? "Account created" : "Signed in");
+    toast.success("Signed in");
     setLocation(target && /^\/(?![\/\\])/.test(target) ? target : "/marketplace", { replace: true });
   }, [isAuthenticated, register, setLocation]);
   const [busy, setBusy] = useState<"email" | "google" | null>(null);
   const [problem, setProblem] = useState("");
+  useEffect(() => {
+    const problem = [window.location.search, window.location.hash.slice(1)]
+      .some(part => new URLSearchParams(part).has("error"));
+    if (problem) {
+      history.replaceState(history.state, "", window.location.pathname);
+      setProblem("Google sign-in was cancelled or failed. Please try again.");
+    }
+  }, []);
   const action = register ? "Create account" : "Sign in";
   usePageMetadata(
     action,
@@ -108,7 +116,7 @@ export function AccountAccess({ register = false }: { register?: boolean }) {
       });
       if (error) throw error;
     } catch {
-      setProblem("Google sign-in is unavailable. Try again or use your student email.");
+      setProblem("Google sign-in is unavailable. Please try again.");
       setBusy(null);
     }
   }
@@ -118,34 +126,15 @@ export function AccountAccess({ register = false }: { register?: boolean }) {
     const fields = new FormData(event.currentTarget);
     const email = String(fields.get("email")).trim();
     const password = String(fields.get("password"));
-    const name = String(fields.get("name")).trim();
     if (!email.toLowerCase().endsWith("@vitstudent.ac.in")) {
       setProblem("Enter your VIT email ending in @vitstudent.ac.in.");
-      return;
-    }
-    if (register && !name) {
-      setProblem("Enter your name.");
-      return;
-    }
-    if (register && password !== fields.get("confirm")) {
-      setProblem("Your passwords do not match. Check both fields.");
       return;
     }
     setBusy("email");
     setProblem("");
     try {
-      const { data, error } = register
-        ? await supabase.auth.signUp({
-            email,
-            password,
-            options: { data: { full_name: name }, emailRedirectTo: window.location.origin + "/verify-email" },
-          })
-        : await supabase.auth.signInWithPassword({ email, password });
+      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) throw error;
-      if (register && !data.session) {
-        setLocation("/verify-email?email=" + encodeURIComponent(email));
-        return;
-      }
       // The authorized generation handles success after the provider event.
       if (!data.session) setProblem("No active session. Verify your email and sign in again.");
     } catch (error) {
@@ -199,29 +188,11 @@ export function AccountAccess({ register = false }: { register?: boolean }) {
         </svg>
         {busy === "google" ? "Connecting..." : "Continue with Google"}
       </Button>
-      <div className="my-5 text-xs text-muted-foreground flex items-center gap-3">
-        <span className="h-px flex-1 bg-border" />
-        or use email
-        <span className="h-px flex-1 bg-border" />
-      </div>
-      <form onSubmit={submit} className="space-y-4">
-        {register && (
-          <div>
-            <label
-              htmlFor="name"
-              className="block text-sm font-semibold mb-1.5"
-            >
-              Full name
-            </label>
-            <Input
-              required
-              name="name"
-              id="name"
-              autoComplete="name"
-              className="h-11"
-            />
-          </div>
-        )}
+      {problem && <p className="mt-3 text-sm text-destructive" role="alert">{problem}</p>}
+      {register ? (
+        <p className="mt-4 text-sm text-muted-foreground">Use your VIT Google account to register. Returning students can also sign in with an existing password.</p>
+      ) : (
+      <form onSubmit={submit} className="mt-6 space-y-4">
         <div>
           <label htmlFor="email" className="block text-sm font-semibold mb-1.5">
             Student email
@@ -236,21 +207,12 @@ export function AccountAccess({ register = false }: { register?: boolean }) {
             className="h-11"
           />
         </div>
-        <PasswordField id="password" label="Password" current={!register} />
-        {register && <PasswordField id="confirm" label="Confirm password" />}
-        {problem && (
-          <p role="alert" className="text-sm text-destructive">
-            {problem}
-          </p>
-        )}
+        <PasswordField id="password" label="Password" current />
         <Button type="submit" className="w-full" disabled={!!busy}>
-          {busy === "email"
-            ? register
-              ? "Creating account..."
-              : "Signing in..."
-            : action}
+          {busy === "email" ? "Signing in..." : "Sign in with password"}
         </Button>
       </form>
+      )}
       <p className="text-center text-sm text-muted-foreground mt-6">
         {register ? "Already have an account?" : "New to BorrowBox?"}{" "}
         <Link className={linkClass} href={register ? "/login" : "/register"}>
