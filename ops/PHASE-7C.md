@@ -2,6 +2,12 @@
 
 Release held. The D: lab exercises a local clone. Hosted checks below require separate owner approval. Never use production configuration for staging or start the app on the recovery clone. Scheduled cleanup can change data and destroy assets. Return only outcomes, counts and sanitized error categories. Keep URLs, secrets, identity evidence, private media, codes, tokens, logs and screenshots private.
 
+## Open disaster recovery requirement before production migration
+
+The owner deferred creation of an encrypted recovery workspace and the restore test of the permanent portable archive. Production migration remains blocked. Archive authentication and checksum checks passed, but restoration remains unverified.
+
+Preserve both the original encrypted snapshot and its validation file and the permanent portable archive. Keep all recovery guards enabled. Before migration, confirm encrypted, access-restricted storage and complete the [recovery rehearsal](RECOVERY.md) from the existing portable archive. Record successful validation of both restores, migration replay, role and schema checks, and disposal of the local databases before closing this requirement.
+
 ## A. Identify disposable resources first
 
 1. In Supabase Organizations → Projects, identify a separate empty free project. Check its project reference privately against production. In Google Cloud project selector → Google Auth Platform and APIs & Services, identify a separate test OAuth client and Vision project. In Cloudinary Console → Product environments, identify an owner-controlled disposable environment distinct from **both** historical cloud names. Report only availability, isolation and free quota. Stop before creating anything, adding billing, changing settings or consuming test resources.
