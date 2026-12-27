@@ -5,7 +5,7 @@
  */
 
 // Banned Keywords List grouped by risk category
-export const BANNED_KEYWORDS: string[] = [
+const BANNED_KEYWORDS: string[] = [
   // Prohibited Campus Appliances & Instant Food
   "maggi",
   "noodle",
@@ -141,7 +141,7 @@ export function levenshteinDistance(a: string, b: string): number {
   return matrix[b.length][a.length];
 }
 
-export interface ModerationResult {
+interface ModerationResult {
   safe: boolean;
   reason?: string;
   flaggedKeyword?: string;

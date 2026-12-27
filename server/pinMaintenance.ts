@@ -4,7 +4,7 @@ import { reservation } from "./accounts";
 import { getDb } from "./db";
 import { pinCodec, validateSecrets, verifyPin } from "./pin";
 
-export type MaintenanceMode = "check" | "migrate" | "rollback-legacy";
+type MaintenanceMode = "check" | "migrate" | "rollback-legacy";
 
 // Startup authenticates existing ciphertext without changing view or expiry
 // metadata. Offline operations also compare each PIN against its bcrypt hash.

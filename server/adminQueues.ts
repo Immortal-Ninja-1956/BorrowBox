@@ -151,7 +151,7 @@ export async function getAllItemRejectionsAdmin(
     .limit(limit)
     .offset(offset);
 }
-export async function getFrozenPage(adminId: number, page: number) {
+async function getFrozenPage(adminId: number, page: number) {
   const db = await getDb();
   return db.transaction(
     async tx => {

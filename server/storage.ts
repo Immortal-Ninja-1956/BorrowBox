@@ -21,7 +21,7 @@ if (process.env.CLOUDINARY_URL) {
   });
 }
 
-export function isCloudinaryConfigured(): boolean {
+function isCloudinaryConfigured(): boolean {
   return !!(
     process.env.CLOUDINARY_URL ||
     (process.env.CLOUDINARY_CLOUD_NAME &&

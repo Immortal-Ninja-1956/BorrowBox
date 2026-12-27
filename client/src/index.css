@@ -125,15 +125,6 @@ main:focus {
 }
 
 @layer components {
-  .glass-card {
-    @apply border bg-card;
-  }
-  .premium-hover-card {
-    @apply transition-colors hover:border-primary;
-  }
-  .gradient-text {
-    @apply text-primary font-bold;
-  }
   .skeleton-shimmer {
     background-color: var(--muted);
     animation: pulse 1.6s ease-in-out infinite;

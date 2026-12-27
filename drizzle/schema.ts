@@ -65,7 +65,6 @@ export const revokedSessions = pgTable("revoked_sessions", {
 });
 
 export type User = typeof users.$inferSelect;
-export type InsertUser = typeof users.$inferInsert;
 
 export const items = pgTable("items", {
   revision: integer("revision").notNull().default(0),
@@ -96,9 +95,6 @@ export const items = pgTable("items", {
     searchIdx: index("search_idx").using("gin", sql`to_tsvector('english', ${table.title} || ' ' || coalesce(${table.description}, ''))`),
   };
 });
-
-export type Item = typeof items.$inferSelect;
-export type InsertItem = typeof items.$inferInsert;
 
 export const deals = pgTable("deals", {
   id: serial("id").primaryKey(),
@@ -141,7 +137,6 @@ export const deals = pgTable("deals", {
 });
 
 export type Deal = typeof deals.$inferSelect;
-export type InsertDeal = typeof deals.$inferInsert;
 
 export const reviews = pgTable("reviews", {
   id: serial("id").primaryKey(),
@@ -165,7 +160,6 @@ export const reviews = pgTable("reviews", {
   valid: check("reviews_valid", sql`${t.rating} between 1 and 5 AND char_length(${t.comment}) <= 2000`),
 }));
 
-export type Review = typeof reviews.$inferSelect;
 export type InsertReview = typeof reviews.$inferInsert;
 
 export const messages = pgTable("messages", {
@@ -180,7 +174,6 @@ export const messages = pgTable("messages", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 }, table => [index("chat_history").on(table.dealId, table.createdAt, table.id)]);
 
-export type Message = typeof messages.$inferSelect;
 export type InsertMessage = typeof messages.$inferInsert;
 
 export const item_reports = pgTable("item_reports", {
@@ -204,7 +197,6 @@ export const item_reports = pgTable("item_reports", {
   };
 });
 
-export type ItemReport = typeof item_reports.$inferSelect;
 export type InsertItemReport = typeof item_reports.$inferInsert;
 
 export const revoked_tokens = pgTable("revoked_tokens", {
@@ -212,9 +204,6 @@ export const revoked_tokens = pgTable("revoked_tokens", {
   tokenHash: varchar("tokenHash", { length: 64 }).notNull().unique(),
   expiresAt: timestamp("expiresAt").notNull(),
 });
-
-export type RevokedToken = typeof revoked_tokens.$inferSelect;
-export type InsertRevokedToken = typeof revoked_tokens.$inferInsert;
 
 export const admin_actions = pgTable("admin_actions", {
   id: serial("id").primaryKey(),
@@ -227,7 +216,6 @@ export const admin_actions = pgTable("admin_actions", {
   timestamp: timestamp("timestamp").defaultNow().notNull(),
 });
 
-export type AdminAction = typeof admin_actions.$inferSelect;
 export type InsertAdminAction = typeof admin_actions.$inferInsert;
 
 export const item_rejections = pgTable("item_rejections", {
@@ -256,7 +244,6 @@ export const item_rejections = pgTable("item_rejections", {
     OR (${t.origin} IS NOT NULL AND ${t.origin}='edit' AND ${t.originalItemId} IS NOT NULL AND ${t.baseRevision} IS NOT NULL)`),
 ]);
 
-export type ItemRejection = typeof item_rejections.$inferSelect;
 export type InsertItemRejection = typeof item_rejections.$inferInsert;
 
 export const image_vision_cache = pgTable("image_vision_cache", {
@@ -268,7 +255,6 @@ export const image_vision_cache = pgTable("image_vision_cache", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 }, t => [index("vision_cache_age").on(t.createdAt, t.id)]);
 
-export type ImageVisionCache = typeof image_vision_cache.$inferSelect;
 export type InsertImageVisionCache = typeof image_vision_cache.$inferInsert;
 
 export const deal_events = pgTable("deal_events", {
@@ -283,9 +269,6 @@ export const deal_events = pgTable("deal_events", {
   timestamp: timestamp("timestamp").defaultNow().notNull(),
 });
 
-export type DealEvent = typeof deal_events.$inferSelect;
-export type InsertDealEvent = typeof deal_events.$inferInsert;
-
 export const user_pin_failures = pgTable("user_pin_failures", {
   id: serial("id").primaryKey(),
   userId: integer("userId")
@@ -295,9 +278,6 @@ export const user_pin_failures = pgTable("user_pin_failures", {
   failureCount: integer("failureCount").default(0).notNull(),
   resetAt: timestamp("resetAt").notNull(),
 });
-
-export type UserPinFailure = typeof user_pin_failures.$inferSelect;
-export type InsertUserPinFailure = typeof user_pin_failures.$inferInsert;
 
 // Only this registry authorizes new listing photos. No ownership is inferred from legacy URLs.
 export const mediaAssets = pgTable("media_assets", {
