@@ -45,7 +45,7 @@ The six-digit code comes from the system cryptographic random generator. HMAC-SH
 ## Upgrade and recovery
 
 1. Pause older clients, servers and writes. Verify the schema through `0004`, back up and rehearse restoration privately. Check for other uses of the legacy flags. Their reset is intentional.
-2. Apply [0005](../drizzle/0005_operation_limits.sql) and [0006](../drizzle/0006_whatsapp_challenges.sql) in order using the [migration instructions](../README.md). The SQL trigger is required. Schema push alone omits trigger creation and invalidation of old data.
+2. Apply [0005](../drizzle/0005_operation_limits.sql) and [0006](../drizzle/0006_whatsapp_challenges.sql) in order using the [migration instructions](OPERATIONS.md#upgrading-an-existing-deals-database). The SQL trigger is required. Schema push alone omits trigger creation and invalidation of old data.
 3. Check the expiry index, new user columns and enabled trigger. The following checks should return zero affected users and one enabled trigger. No contact values are needed.
 
 ```sql

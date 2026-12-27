@@ -1,6 +1,6 @@
 # Integrity and media upgrade
 
-Use a restored copy to rehearse the upgrade. Record recovery points for the database and photo stores together. Check the migration journal and the identity and secret prerequisites in the README. An empty journal on a populated database requires the [baseline review](../ops/PHASE-7C.md#d-production-change-plan-separate-approval-required) first. Stop writers, older clients and cleanup workers before cutover. Only with reconciled history, run the tracked migrations in order through 0011. Allow for table locks, index creation and the reputation backfill.
+Use a restored copy to rehearse the upgrade. Record recovery points for the database and photo stores together. Check the [migration journal](OPERATIONS.md#upgrading-an-existing-deals-database) and the [identity and secret prerequisites](DEVELOPMENT.md#configure-services). An empty journal on a populated database requires the [baseline review](../ops/PHASE-7C.md#d-production-change-plan-separate-approval-required) first. Stop writers, older clients and cleanup workers before cutover. Only with reconciled history, run the tracked migrations in order through 0011. Allow for table locks, index creation and the reputation backfill.
 
 ## Historical checks
 

@@ -1,6 +1,6 @@
 # BorrowBox architecture
 
-BorrowBox runs as one Node.js service. Express serves a React application, a typed API, and an image upload endpoint. PostgreSQL holds marketplace data. Supabase Auth manages student sign-in. See the [README](README.md) for setup, environment variables, and deployment.
+BorrowBox runs as one Node.js service. Express serves a React application, a typed API, and an image upload endpoint. PostgreSQL holds marketplace data. Supabase Auth manages student sign-in. See the [development guide](docs/DEVELOPMENT.md) for setup and environment variables and the [operations guide](docs/OPERATIONS.md) for deployment.
 
 ## Runtime
 
@@ -145,4 +145,4 @@ sequenceDiagram
 
 Item and deal amounts use PostgreSQL `decimal(10,2)`. [Currency helpers](shared/currency.ts) validate and normalize amounts. Item deletion sets `deletedAt`, preserving references from historical deals. The public marketplace excludes those rows.
 
-For changes to these boundaries, start with [marketplace tests](server/marketplace.test.ts), [UI rendering tests](server/ui.test.ts), [deal PIN tests](server/deals.pin.test.ts), and [state transition tests](server/state_machine.test.ts). See the [README checks](README.md#development-checks) for database requirements.
+For changes to these boundaries, start with [marketplace tests](server/marketplace.test.ts), [UI rendering tests](server/ui.test.ts), [deal PIN tests](server/deals.pin.test.ts), and [state transition tests](server/state_machine.test.ts). See the [development checks](docs/DEVELOPMENT.md#development-checks) for database requirements.

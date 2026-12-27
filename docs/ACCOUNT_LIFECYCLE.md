@@ -3,7 +3,7 @@
 ## Before upgrading
 
 1. Stop sign-ins, writes and background jobs. Take a protected backup and test recovery on an isolated instance. Keep the current Supabase project fixed. UUIDs are scoped to that project. Moving to another project needs a separate reconciliation.
-2. Match the [migration history](../README.md#upgrading-an-existing-deals-database). On a populated database check for duplicate normalized addresses before applying [0004](../drizzle/0004_account_identity.sql). The unique index rejects collisions. Resolve ownership independently without deleting or merging history.
+2. Match the [migration history](OPERATIONS.md#upgrading-an-existing-deals-database). On a populated database check for duplicate normalized addresses before applying [0004](../drizzle/0004_account_identity.sql). The unique index rejects collisions. Resolve ownership independently without deleting or merging history.
 
 ```sql
 SELECT array_agg(id ORDER BY id) AS conflicting_ids
