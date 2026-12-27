@@ -1,5 +1,7 @@
 # BorrowBox release gates
 
+**Current status** — See the [hosted evidence and deferrals](#c-hosted-verification-record) and [Phase 7D release review](PHASE-7D.md). Sections A and B describe the original staging procedure. Do not repeat completed steps.
+
 Release held. The D: lab exercises a local clone. Hosted checks below require separate owner approval. Never use production configuration for staging or start the app on the recovery clone. Scheduled cleanup can change data and destroy assets. Return only outcomes, counts and sanitized error categories. Keep URLs, secrets, identity evidence, private media, codes, tokens, logs and screenshots private.
 
 ## Open disaster recovery requirement before production migration
@@ -11,7 +13,7 @@ Preserve both the original encrypted snapshot and its validation file and the pe
 ## A. Identify disposable resources first
 
 1. In Supabase Organizations → Projects, identify a separate empty free project. Check its project reference privately against production. In Google Cloud project selector → Google Auth Platform and APIs & Services, identify a separate test OAuth client and Vision project. In Cloudinary Console → Product environments, identify an owner-controlled disposable environment distinct from **both** historical cloud names. Report only availability, isolation and free quota. Stop before creating anything, adding billing, changing settings or consuming test resources.
-2. Confirm one consenting VIT Google tester, a controlled returning VIT password identity and a noninstitutional Google tester. Use a separate browser profile. Do not supply credentials. If testing both paths with one VIT address, test the pre-existing password path first and obtain a second unused VIT identity for first registration.
+2. Use a separate browser profile. A is the returning VIT password tester with the same VIT Google address. C is the owner's personal Gmail for denial checks only. B is unavailable. Keep credentials private and preserve A.
 3. Review [Vision feature pricing](https://cloud.google.com/vision/pricing) and usage for SafeSearch, labels, image properties, OCR and faces. Check Cloudinary storage, requests, transformations and bandwidth. Use tiny synthetic fixtures only. Stop if activation, billing or any charge is needed. No paid fallback.
 
 ## B. Only after approving the named staging targets and settings
@@ -20,18 +22,42 @@ Preserve both the original encrypted snapshot and its validation file and the pe
 2. Supabase → Connect and Database → SSL. Download that project's CA, identify the session endpoint for migration and the transaction pooler for runtime. On an empty target apply the full journal 0000–0011 with Drizzle's postgres-js migrator over verified TLS as owner. No schema push. Provision an isolated login borrowbox_runtime with no membership, ownership, schema creation, role creation or RLS bypass. Apply runtime.sql in ops/supabase as owner. Use its pool username suffixed with the staging project ref and port 6543. Check that no admin credentials persist in the runtime environment.
 3. Use DATABASE_URL, DATABASE_CA_FILE, BORROWBOX_STAGING_REF, VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY from that project. Run `node --import tsx scripts/check-staging.mjs --approved-disposable-project` with NODE_ENV=production. Require verified TLS, five UTC/15s/5s read-only transactions, real lock and sleep cancellation. Confirm in SQL Editor under each API role inside BEGIN and ROLLBACK that selecting public.users is denied. Check all 15 tables have RLS, no browser table/column/sequence privileges or exposed privileged RPCs/views. Test REST with the public key and with a signed-in tester, including a write against a disposable fixture after write approval. Require denial and unchanged counts. Verify server CRUD and sequence use via app flows. No superuser workaround.
 4. Supabase → Authentication → URL Configuration. Use http://localhost:3000 and exact /login, /verify-email and /reset-password redirects on that origin for the local dev server. Authentication → Sign In / Providers → Google gives the project callback. Google Auth Platform → Audience → Testing, add consented testers. Clients → Web application → authorized JavaScript origins, use the local origin. Add the exact Supabase callback to authorized redirect URIs. Enter the test client ID and secret only in Supabase Google settings. Use [Google sign-in instructions](https://supabase.com/docs/guides/auth/social-sign-in/auth-google). Keep email login, verification and recovery enabled, anonymous and manual linking disabled. Disable unrelated login methods in staging.
-5. Prepare a confirmed password-only staging fixture with an independently reviewed app UUID mapping before enabling the creation hook. Apply ops/supabase/before-user-created.sql and select that function under Authentication → Hooks → Before User Created. Keep new registrations enabled for Google. Test the real event payload via allow/deny outcomes. If missing provider evidence blocks Google, stop. Never trust editable user metadata or the hd hint.
-6. For dev use NODE_ENV=development, PORT=3000, FRONTEND_URL=http://localhost:3000 and three distinct test-only server secrets following server/pin.ts. Use CLOUDINARY_URL for the new environment only. Obtain GOOGLE_PROJECT_ID, GOOGLE_CLIENT_EMAIL and GOOGLE_PRIVATE_KEY for a restricted staging service account with Vision access. Do not put private values in VITE variables. Run `pnpm dev` from the isolated copy. Require /api/live and /api/ready to return 200.
+5. The owner-local continuation helper completed the interrupted security transaction after the 12 journal entries and 15 RLS tables matched. It checked the rolled-back state without replaying migrations. Preserve the target and tester A. Do not reset the project.
+6. After a verified commit, confirm the staging Authentication → Hooks → Before User Created binding to `public.borrowbox_before_user_created`. SQL checks alone cannot confirm that binding. Keep registrations closed pending hook and browser permission verification. Only with separate approval for live signups, test the real event payload via allow/deny outcomes. If missing provider evidence blocks Google, stop. Never trust editable user metadata or the hd hint.
+7. For dev use NODE_ENV=development, PORT=3000, FRONTEND_URL=http://localhost:3000 and three distinct test-only server secrets following server/pin.ts. Use CLOUDINARY_URL for the new environment only. Obtain GOOGLE_PROJECT_ID, GOOGLE_CLIENT_EMAIL and GOOGLE_PRIVATE_KEY for a restricted staging service account with Vision access. Do not put private values in VITE variables. Run `pnpm dev` from the isolated copy. Require /api/live and /api/ready to return 200.
 
-## C. Evidence to collect on staging
+## C. Hosted verification record
 
-- Sign in by existing password, sign out, then use Google with that same verified address. In Auth → Users verify [automatic linking](https://supabase.com/docs/guides/auth/auth-identity-linking), one Auth UUID with email and Google identities, one application row and unchanged history. Retry password. Stop on mismatch, including a missing Google verified email or OAuth AMR. No email-only application binding.
-- Register a new VIT tester, cancel consent once, retry, confirm /login returns cleanly, refresh the session, reload and open another tab. Verify logout ends access in both tabs and the old session cannot regain access. Check duplicate callbacks, a different Google domain and direct Auth email signup with forged metadata. Require rejection of unauthorized creation both at Auth and through the application. Check bans, deletion and reservation with disposable fixtures only.
-- Test reset request, same-browser [PKCE](https://supabase.com/docs/guides/auth/sessions/pkce-flow) callback and new password with an eligible inbox. No Send Email hook or custom SMTP is configured in production. [Default Supabase email](https://supabase.com/docs/guides/auth/auth-smtp) is restricted to team recipients, with the observed limit of two emails/hour. A successful request is insufficient evidence of student delivery. Linked Google access is a fallback. Password-only students may remain locked out. Keep recovery routes enabled. Defer Resend and any domain purchase. Do not grant dashboard membership for mail delivery.
-- Upload a unique clean textbook photo and an irrelevant synthetic image. Confirm uncached Vision activity in APIs & Services → Vision → Metrics and the expected moderation decisions. Verify failed moderation cannot publish when credentials are unavailable. Cloudinary → Media Library must show authenticated delivery. Unsigned direct retrieval must fail. Verify owner access, unrelated-user denial before publication, authorized pending-review access, public app delivery only while visible and loss of access after withdrawal. Leave an unreferenced test upload for cleanup. After the first unused mark and more than 24 hours, verify a subsequent scheduled sweep removes the registry entry and remote object. Verify original and cached variants are unavailable. Never test deletion on historical media. WhatsApp verification is disabled and Resend is not an active app integration.
-- Stop before production settings. Record per-case pass/fail, aggregate differences and UTC time only. Repeat the provider tests on the final candidate after any auth, migration or deployment change.
+Owner-reported staging results recorded 2026-12-27. The exact authentication run time was not supplied. This is the evidence for the current candidate. The owner approved deferral of the outstanding authentication cases. No rerun is scheduled.
 
-## D. Production reconciliation plan, approval required at each boundary
+| Completed check | Evidence |
+| --- | --- |
+| Existing VIT password sign-in and post-link password retry | PASS |
+| Google linking, independent UUID continuity and account integrity | PASS |
+| Session refresh and helper-local sign-out | PASS |
+| Anonymous and authenticated REST reads and inserts | PASS, access denied |
+| SQL signup hook with Gmail and Google provider | PASS, HTTP 403 |
+| Final inventory | 1 Auth user, 1 application user, 2 linked identities |
+
+### Deferred authentication verification
+
+| Outstanding item | Status and evidence needed |
+| --- | --- |
+| Live Google noninstitutional rejection | **Deferred, inconclusive.** The temporary link expired. Require explicit rejection by the bound Auth hook, no new account and no app access. A chooser hint, generic callback error or SQL result alone is insufficient. |
+| Fresh VIT Google registration and onboarding | **Deferred, pending.** Requires a consenting unused institutional identity. |
+| Direct password signup with an unused VIT address | **Deferred, pending.** Require rejection even with editable Google metadata. Gmail tests cannot isolate this rule. |
+| Remaining session checks | **Deferred, pending.** Cover consent cancellation, callback handling, reload, two-tab logout and denial of old-session replay. The completed local sign-out stands. |
+| Password recovery | **Deferred, pending.** Confirm real inbox delivery, same-browser PKCE return and password change. A request alone does not establish delivery. |
+
+Preserve tester A. Keep the institutional domain, verified Google identity, immutable UUID mapping, signup hook, RLS and browser denials intact. Keep cases requiring a second eligible user or a disposable account outstanding. Do not obtain test coverage by granting dashboard membership or deleting existing users.
+
+### Other staging evidence
+
+- Hosted startup passed verified TLS, schema, runtime permissions and both timeout cancellation tests. Liveness and readiness returned HTTP 200.
+- Localhost returned the expected homepage shell, robots directives and sitemap. The isolated build produced both bundles with placeholder configuration. TypeScript passed. These results do not establish live provider delivery or release-head CI.
+- The [Phase 7D review](PHASE-7D.md) records provider feasibility, reconciliation and release dependencies. The earlier setup and continuation steps above are historical procedure. Do not replay them on this staging database.
+
+## D. Production change plan, separate approval required
 
 1. **History review.** In a restricted owner ledger compare all three app users against the six observed Auth records using immutable UUID, provider history, verified institutional ownership, account creation evidence, roles, obligations, bans and deletion status. Seek a second independent check for privileged identities. Confirm uniqueness in both directions. Never use address alone. The noninstitutional account stays blocked. Resolve its ownership and retention explicitly. Any null providerId blocks new registrations globally. Review the two origin-less pending submissions with their owners and moderators. Preserve evidence, avoid guessing create versus edit, request a fresh submission if provenance is missing. Never shift historical timestamps without contemporaneous evidence.
 2. **BB-N001.** Inventory three nonvisible listing references and two pending references, split four and one across two clouds. Compare asset ID, delivery type, derived variants, references, owner and checksum privately. Second cloud ownership remains unknown. Obtain account or provider proof first. Keep disputed assets quarantined. After separate approval back up privately, copy to authenticated storage, register ownership, switch references, verify authorization and integrity, then separately approve revocation, CDN invalidation and retirement. Do not assume old public URLs are safe or delete originals during reconciliation.

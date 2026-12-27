@@ -62,7 +62,7 @@ For new development secrets, run the command below three times and use a differe
 node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```
 
-Enable the sign-in methods you intend to test in Supabase Auth. Configure redirect URLs for the local and deployed origins, including `/login`, `/verify-email` and `/reset-password`. Require real email verification and review the [account migration and session policy](docs/ACCOUNT_LIFECYCLE.md) before enabling access.
+Use verified VIT Google enrollment. Keep password access and recovery for eligible existing accounts. Configure exact redirects for `/login`, `/verify-email` and `/reset-password`. Review the [account migration and session policy](docs/ACCOUNT_LIFECYCLE.md) and verify the Before User Created hook before opening registration.
 
 ### 3. Prepare PostgreSQL and start the app
 
@@ -72,9 +72,9 @@ Build with the frozen development dependencies and matching public Supabase sett
 
 Use `/api/live` for HTTP liveness and `/api/ready` for database readiness. Allow for the encrypted PIN scan within the two-minute startup budget. Send SIGTERM to Node and allow at least ten seconds for draining. Graceful shutdown includes database and Vision clients. Provider calls have finite deadlines. A timeout can leave the outcome of a write unknown. Refresh state before retrying. Owner notification reports unavailable and deal transitions do not send email.
 
-Complete the historical checks below and apply all migrations through [0010](drizzle/0010_history_pages.sql) before starting this release. It adds five indexes for dashboard, review and chat queries. Schedule index creation during a maintenance window and rehearse lock duration on a representative backup. Startup checks mapped columns, key integrity indexes, constraints and enabled account triggers. Review the migration journal and historical data separately. Deploy frontend and server together for the new pagination contracts.
+Complete the historical checks below and apply migrations through [0011](drizzle/0011_browser_isolation.sql) before starting this release. Migration 0010 adds five history indexes. Migration 0011 enables row-level security and removes browser grants. Rehearse lock duration on a restored backup. Provision the isolated production login `borrowbox_runtime` separately and apply the [runtime grants and policies](ops/supabase/runtime.sql) once as the migration owner. Keep owner credentials out of the running app. Verify the [signup hook](ops/supabase/before-user-created.sql) and its Auth binding separately. Deploy frontend and server together.
 
-Startup requires a successful database probe. The server retries initialization once and exits on failure. `system.health` reports liveness. `GET /api/ready` checks PostgreSQL and returns 503 if unavailable. Allow runtime startup parameters for 15-second statement and 5-second lock timeouts. Verify compatibility with your pooler before deployment. No automatic replay of writes.
+Startup requires a successful database probe. The server retries initialization once and exits on failure. `system.health` reports liveness. `GET /api/ready` checks PostgreSQL and returns 503 if unavailable. The transaction adapter sets UTC, a 15-second statement timeout and a 5-second lock timeout on each borrowed connection. Check actual cancellation through the target pooler. No automatic replay of writes.
 
 For a new, empty local database, verify the target of `DATABASE_URL` and run the committed migrations.
 
@@ -86,6 +86,8 @@ pnpm dev
 Open the URL printed by Express, normally [127.0.0.1:3000](http://127.0.0.1:3000). Development binds to IPv4 loopback and accepts only `localhost` and `127.0.0.1` as HTTP hosts. Use local port forwarding for remote development. Express mounts Vite, HMR and the API on the same port. Running Vite alone can display the interface while requests to `/api/trpc` fail.
 
 ### Upgrading an existing deals database
+
+**Populated installations with an empty journal must stop here.** Follow the [reviewed baseline plan](ops/PHASE-7C.md#d-production-change-plan-separate-approval-required) before running any migrator. The [current release review](ops/PHASE-7D.md) records the known production differences.
 
 Back up the database and rehearse restoration on a separate instance. Check the actual schema and migration history. Before installing the sale index, pause deal writes and check for conflicting history.
 
@@ -100,10 +102,10 @@ HAVING count(*) > 1;
 If any rows appear, stop for manual reconciliation with the participants' payment records. The migration fails on duplicates and never chooses a winner. Allow for write locks during index creation.
 
 - **Tracked migrations.** For a schema matching the recorded `0000` migration, run `pnpm exec drizzle-kit migrate`. [0001](drizzle/0001_align_schema.sql) adds the missing tables, constraints, indexes and columns and widens both OTP fields. [0002](drizzle/0002_one_sale_per_item.sql) limits each listing to one paid deal. [0003](drizzle/0003_media_assets.sql) adds the photo registry. [0004](drizzle/0004_account_identity.sql) adds account mappings and session revocation. Pause old clients and servers before `0004` and follow the [identity cutover](docs/ACCOUNT_LIFECYCLE.md). Then apply [0005](drizzle/0005_operation_limits.sql) for persistent operation limits and [0006](drizzle/0006_whatsapp_challenges.sql) to clear legacy WhatsApp verification and install the contact trigger. Review the [campus verification and recovery guide](docs/CAMPUS_VERIFICATION.md) before resuming service.
-- **Previous `pnpm db:push` installations.** Direct pushes can leave the migration journal empty. If the schema already matches `0001` exactly, apply the reviewed SQL from `0002` through `0006` in order in a transaction. For an exact `0002` schema start at `0003`. For exact `0003` start at `0004`. For exact `0004` apply `0005` and `0006`. Use the full SQL including both triggers. Verify the index and record the applied version in the deployment history. Establish a reviewed migration baseline before switching to the tracked migrator. Replaying `0000` over existing tables will fail.
+- **Previous `pnpm db:push` installations.** Compare the actual catalog, constraints, data and journal with the migration history on a restored copy. Establish the baseline before selecting any next migration. Do not replay `0000` over existing tables or invent journal entries.
 - **Other schema differences.** Stop and compare the database with [the schema](drizzle/schema.ts) and snapshots. Review a specific reconciliation plan before applying changes.
 
-**Upgrading beyond 0006.** Pause application writes and cleanup, then follow the [integrity and media upgrade guide](docs/INTEGRITY_UPGRADE.md) before applying `0007` through `0009`. Include these three steps after the previous baseline instructions for a verified direct-push installation. Use the tracked migrator for a database with a valid migration journal.
+**Upgrading beyond 0006.** Pause application writes and cleanup, then follow the [integrity and media upgrade guide](docs/INTEGRITY_UPGRADE.md) through `0011`. Use the tracked migrator only for a database with valid, reconciled migration history.
 
 Verify the partial unique index `deals_one_paid_per_item` and the application version together before resuming writes. For rollback, pause writes and keep the additive schema and sale index in place. The earlier application lacks the transaction fixes. A schema reversal requires a reviewed restore or forward repair that preserves intervening sales, event history and account revocations. Keep invalidated challenges and verification flags cleared.
 
