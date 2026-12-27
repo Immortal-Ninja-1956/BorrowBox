@@ -20,7 +20,7 @@ vi.mock("./media", () => ({
 vi.mock("./_core/auth", () => ({ authenticateRequest: vi.fn() }));
 vi.mock("./storage", async importOriginal => ({
   ...await importOriginal<typeof import("./storage")>(),
-  isCloudinaryConfigured: () => true, uploadFile: vi.fn(),
+  uploadFile: vi.fn(),
 }));
 // Keep this fixture independent of the hourly account budget.
 vi.mock("./_core/limiter", () => ({ chargeUpload: vi.fn() }));

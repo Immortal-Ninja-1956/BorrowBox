@@ -28,7 +28,7 @@ function animatedPng(bytes: Buffer) {
   return false;
 }
 
-export async function normalizePhoto(file: Express.Multer.File) {
+async function normalizePhoto(file: Express.Multer.File) {
   if (!isValidImageMagicBytes(file.buffer) || file.size > MAX_FILE) throw new Error("Invalid image");
   const image = sharp(file.buffer, { limitInputPixels: MAX_PIXELS, failOn: "warning" });
   const meta = await image.metadata();

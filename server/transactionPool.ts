@@ -2,7 +2,7 @@ import type postgres from "postgres";
 
 // A transaction pooler can accept startup parameters without applying them.
 // Keep the settings and the protected work on the same borrowed backend.
-export async function applyTransactionLimits(tx: postgres.TransactionSql) {
+async function applyTransactionLimits(tx: postgres.TransactionSql) {
   await tx.unsafe(
     "SET LOCAL statement_timeout = '15s'; SET LOCAL lock_timeout = '5s'; SET LOCAL TIME ZONE 'UTC'"
   ).simple();

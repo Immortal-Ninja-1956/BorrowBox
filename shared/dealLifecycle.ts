@@ -2,7 +2,7 @@ import type { Deal } from "../drizzle/schema";
 
 type Status = Deal["status"];
 
-export const LEGAL_DEAL_TRANSITIONS: Record<Status, readonly Status[]> = {
+const LEGAL_DEAL_TRANSITIONS: Record<Status, readonly Status[]> = {
   OPEN: ["Contacted", "Shipped", "DELIVERED", "CANCELLED", "NEEDS_ATTENTION", "DISPUTED"],
   Contacted: ["Shipped", "DELIVERED", "CANCELLED", "NEEDS_ATTENTION", "DISPUTED"],
   Shipped: ["DELIVERED", "CANCELLED", "NEEDS_ATTENTION", "DISPUTED"],
