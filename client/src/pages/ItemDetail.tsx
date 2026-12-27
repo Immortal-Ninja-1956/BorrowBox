@@ -13,7 +13,7 @@ import {
   ChevronRight,
   Star,
 } from "lucide-react";
-import { toast } from "sonner";
+import { useToast } from "@/components/Notifications";
 import {
   Dialog,
   DialogContent,
@@ -25,16 +25,6 @@ import { Textarea } from "@/components/ui/textarea";
 import { DealChat } from "@/components/DealChat";
 import { useState } from "react";
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import {
   Select,
   SelectContent,
   SelectItem,
@@ -44,19 +34,10 @@ import {
 
 import { usePageMetadata } from "@/_core/hooks/usePageMetadata";
 
-const dealLabels: Record<string, string> = {
-  OPEN: "Open",
-  Contacted: "Contacted",
-  Shipped: "Meetup arranged",
-  DELIVERED: "Waiting for buyer",
-  CONFIRMED: "Awaiting payment",
-  PAID: "Paid",
-  CANCELLED: "Cancelled",
-  DISPUTED: "Disputed",
-  NEEDS_ATTENTION: "Needs attention",
-};
+import { statusLabels as dealLabels } from "@/lib/dealLabels";
 
 export default function ItemDetail() {
+  const toast = useToast();
   const { isAuthenticated, user, loading: authLoading } = useAuth();
   const [location, setLocation] = useLocation();
   const { id } = useParams<{ id: string }>();
@@ -69,7 +50,6 @@ export default function ItemDetail() {
       : "/marketplace";
 
   const [copied, setCopied] = useState(false);
-  const [showWhatsAppConfirm, setShowWhatsAppConfirm] = useState(false);
 
   const {
     data: item,
@@ -87,6 +67,7 @@ export default function ItemDetail() {
         ) + "..."
       : undefined
   );
+  const [historyPage, setHistoryPage] = useState(1);
   const {
     data: deals,
     refetch: refetchDeals,
@@ -94,14 +75,18 @@ export default function ItemDetail() {
     isError: dealsError,
   } = trpc.deals.getByItem.useQuery(
     {
-      itemId,
+      itemId, page: 1,
     },
     { enabled: valid && isAuthenticated && !!item }
   );
+  const history = trpc.deals.getByItem.useQuery({itemId, page: historyPage}, {
+    enabled: valid && isAuthenticated && !!item && historyPage > 1,
+  });
+  const visibleHistory = historyPage === 1 ? deals : history.data;
   const { data: authenticatedSellerProfile } =
     trpc.user.getProfileById.useQuery(
-      { userId: item?.sellerId ?? 0 },
-      { enabled: !!item?.sellerId && isAuthenticated }
+      { userId: item?.sellerId ?? 0, itemId },
+      { enabled: !!item?.sellerId && isAuthenticated, staleTime: 0, gcTime: 0 }
     );
   const { data: publicSellerProfile } = trpc.user.getPublicProfileById.useQuery(
     { userId: item?.sellerId ?? 0 },
@@ -114,7 +99,6 @@ export default function ItemDetail() {
   const createDealMutation = trpc.deals.create.useMutation({
     onSuccess: () => {
       toast.success("Deal started. You can now message the seller.");
-      refetchDeals();
       setLocation("/dashboard");
     },
     onError: err => {
@@ -194,14 +178,6 @@ export default function ItemDetail() {
     currency: "INR",
     minimumFractionDigits: 0,
   });
-  const whatsapp = authenticatedSellerProfile?.whatsapp?.replace(/\D/g, "");
-  const message =
-    "Hi, is your " +
-    price +
-    " listing for “" +
-    item.title +
-    "” on BorrowBox still available? " +
-    window.location.href;
   const reviews = sellerProfile?.trustScore?.totalReviews || 0;
 
   return (
@@ -366,16 +342,6 @@ export default function ItemDetail() {
                     </DialogContent>
                   </Dialog>
                 )}
-                {(available || existingDeal) && whatsapp && (
-                  <Button
-                    className="flex-1"
-                    variant="outline"
-                    onClick={() => setShowWhatsAppConfirm(true)}
-                  >
-                    <MessageCircle />
-                    WhatsApp
-                  </Button>
-                )}
               </div>
             </div>
           )}
@@ -388,7 +354,10 @@ export default function ItemDetail() {
           {isAuthenticated && deals && deals.length > 0 && (
             <div className="mt-5 border-t pt-5">
               <h2 className="mb-2 font-semibold">Deal history</h2>
-              {deals.map(deal => (
+              {historyPage > 1 && history.isLoading && <p role="status">Loading history…</p>}
+              {historyPage > 1 && history.isError && <Button onClick={() => history.refetch()}>Retry history</Button>}
+              {visibleHistory?.length === 0 && <p>No older deals.</p>}
+              {visibleHistory?.map(deal => (
                 <div
                   key={deal.id}
                   className="flex flex-wrap justify-between gap-2 py-1 text-sm"
@@ -397,6 +366,8 @@ export default function ItemDetail() {
                   <span>{dealLabels[deal.status] || deal.status}</span>
                 </div>
               ))}
+              {historyPage > 1 && <Button variant="link" onClick={() => setHistoryPage(p => p-1)}>Newer deals</Button>}
+              {visibleHistory?.length === 25 && <Button variant="link" onClick={() => setHistoryPage(p => p+1)}>Older deals</Button>}
             </div>
           )}
           {!isSeller && isAuthenticated && (
@@ -406,37 +377,6 @@ export default function ItemDetail() {
           )}
         </section>
       </div>
-      <AlertDialog
-        open={showWhatsAppConfirm}
-        onOpenChange={setShowWhatsAppConfirm}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Open WhatsApp?</AlertDialogTitle>
-            <AlertDialogDescription>
-              You’ll leave BorrowBox to message the seller. Return here to
-              complete the deal.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() =>
-                window.open(
-                  "https://wa.me/" +
-                    whatsapp +
-                    "?text=" +
-                    encodeURIComponent(message),
-                  "_blank",
-                  "noopener,noreferrer"
-                )
-              }
-            >
-              Continue to WhatsApp
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </div>
   );
 }
@@ -452,6 +392,7 @@ function ReportListingModal({
   const [reason, setReason] = useState("");
   const [description, setDescription] = useState("");
 
+  const toast = useToast();
   const reportMutation = trpc.items.report.useMutation({
     onSuccess: () => {
       toast.success("Listing reported successfully. Our team will review it.");
@@ -506,6 +447,7 @@ function ReportListingModal({
             </label>
             <Textarea
               id="details"
+              maxLength={4000}
               placeholder="Provide more context..."
               value={description}
               onChange={e => setDescription(e.target.value)}

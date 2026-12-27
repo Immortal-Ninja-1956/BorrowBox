@@ -2,14 +2,17 @@ import { AuthCard, PasswordField } from "@/components/AuthCard";
 import { Button } from "@/components/ui/button";
 
 import { useLocation } from "wouter";
+import { endSession } from "@/lib/sessionLifecycle";
+import { sessions } from "@/lib/sessionStore";
 import { supabase } from "@/lib/supabase";
 import { ArrowLeft, KeyRound, CheckCircle, Loader2 } from "lucide-react";
 import { useState, useEffect } from "react";
-import { toast } from "sonner";
+import { useToast } from "@/components/Notifications";
 
 import { usePageMetadata } from "@/_core/hooks/usePageMetadata";
 
 export default function ResetPassword() {
+  const toast = useToast();
   const [, setLocation] = useLocation();
 
   usePageMetadata(
@@ -23,13 +26,7 @@ export default function ResetPassword() {
   const [resetSuccess, setResetSuccess] = useState(false);
 
   useEffect(() => {
-    // When Supabase redirects the user back after clicking the reset link,
-    // the URL contains a hash fragment like:
-    //   /reset-password#access_token=...&type=recovery
-    //
-    // Supabase's client library automatically picks up this hash fragment
-    // via onAuthStateChange and fires a PASSWORD_RECOVERY event with a valid session.
-    // We listen for that event to know the user is authorized to reset their password.
+    // Supabase exchanges the PKCE recovery code in the requesting browser.
 
     const {
       data: { subscription },
@@ -84,6 +81,7 @@ export default function ResetPassword() {
     }
 
     setIsLoading(true);
+    const scope = sessions.snapshot();
     const { error } = await supabase.auth.updateUser({
       password: passwords.password,
     });
@@ -95,7 +93,7 @@ export default function ResetPassword() {
       setResetSuccess(true);
       toast.success("Password reset successfully!");
       // Sign out so they can log in fresh with the new password
-      await supabase.auth.signOut();
+      if (scope) await endSession(scope, "reset");
     }
   };
 

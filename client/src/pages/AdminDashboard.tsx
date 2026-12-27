@@ -1,3 +1,7 @@
+import { useState } from "react";
+import { QueryFailure } from "@/components/QueryFailure";
+import { Pager, usePage, useClamp } from "@/components/Pager";
+import { ReviewPhoto } from "@/components/ReviewPhoto";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
 import { Redirect } from "wouter";
@@ -11,7 +15,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
-import { toast } from "sonner";
+import { useToast } from "@/components/Notifications";
 import { Loader2 } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -25,65 +29,68 @@ import {
 import { usePageMetadata } from "@/_core/hooks/usePageMetadata";
 
 export default function AdminDashboard() {
+  const toast = useToast();
   usePageMetadata("Admin Dashboard", "BorrowBox administration panel.");
   const { user, loading: userLoading } = useAuth();
 
-  const { data: stats, isLoading: statsLoading } = trpc.admin.getStats.useQuery(
+  const [tab, setTab] = useState("users");
+  const { data: stats, isLoading: statsLoading, error: statsError, refetch: retryStats } = trpc.admin.getStats.useQuery(
     undefined,
     {
       enabled: user?.role === "admin",
     }
   );
 
-  const {
-    data: users,
-    isLoading: usersLoading,
-    refetch,
-  } = trpc.admin.getAllUsers.useQuery(undefined, {
-    enabled: user?.role === "admin",
-  });
+  const usersPage = usePage();
+  const usersQuery = trpc.admin.queues.users.useQuery(
+    {page: usersPage.page},
+    {enabled: user?.role === "admin" && tab === "users"}
+  );
+  useClamp(usersPage, usersQuery.data);
+  const users = usersQuery.data?.rows;
+  const usersLoading = usersQuery.isLoading;
 
   const banMutation = trpc.admin.banUser.useMutation({
     onSuccess: () => {
       toast.success("User status updated");
-      refetch();
-      refetchReports();
-      refetchAuditLogs();
     },
     onError: error => {
       toast.error(error.message);
     },
   });
 
-  const {
-    data: reports,
-    isLoading: reportsLoading,
-    refetch: refetchReports,
-  } = trpc.admin.getReports.useQuery(undefined, {
-    enabled: user?.role === "admin",
-  });
+  const reportsPage = usePage();
+  const [reportsPending, setReportsPending] = useState(false);
+  const reportsQuery = trpc.admin.queues.reports.useQuery(
+    {page: reportsPage.page, pending: reportsPending},
+    {enabled: user?.role === "admin" && tab === "reports"}
+  );
+  useClamp(reportsPage, reportsQuery.data);
+  const reports = reportsQuery.data?.rows;
+  const reportsLoading = reportsQuery.isLoading;
 
-  const {
-    data: auditLogs,
-    isLoading: auditLogsLoading,
-    refetch: refetchAuditLogs,
-  } = trpc.admin.getAuditLogs.useQuery(undefined, {
-    enabled: user?.role === "admin",
-  });
+  const auditLogsPage = usePage();
+  const auditLogsQuery = trpc.admin.queues.audit.useQuery(
+    {page: auditLogsPage.page},
+    {enabled: user?.role === "admin" && tab === "audit"}
+  );
+  useClamp(auditLogsPage, auditLogsQuery.data);
+  const auditLogs = auditLogsQuery.data?.rows;
+  const auditLogsLoading = auditLogsQuery.isLoading;
 
-  const {
-    data: rejections,
-    isLoading: rejectionsLoading,
-    refetch: refetchRejections,
-  } = trpc.admin.getRejections.useQuery(undefined, {
-    enabled: user?.role === "admin",
-  });
+  const rejectionsPage = usePage();
+  const [rejectionsPending, setRejectionsPending] = useState(false);
+  const rejectionsQuery = trpc.admin.queues.rejections.useQuery(
+    {page: rejectionsPage.page, pending: rejectionsPending},
+    {enabled: user?.role === "admin" && tab === "rejections"}
+  );
+  useClamp(rejectionsPage, rejectionsQuery.data);
+  const rejections = rejectionsQuery.data?.rows;
+  const rejectionsLoading = rejectionsQuery.isLoading;
 
   const updateReportStatusMutation = trpc.admin.updateReportStatus.useMutation({
     onSuccess: () => {
       toast.success("Report status updated");
-      refetchReports();
-      refetchAuditLogs();
     },
     onError: error => {
       toast.error(error.message);
@@ -93,11 +100,8 @@ export default function AdminDashboard() {
   const approveRejectionMutation = trpc.admin.approveRejection.useMutation({
     onSuccess: () => {
       toast.success(
-        "False rejection approved and item created on marketplace!"
+        "Listing approved."
       );
-      refetchRejections();
-      refetchAuditLogs();
-      refetch();
     },
     onError: error => {
       toast.error(error.message);
@@ -108,8 +112,6 @@ export default function AdminDashboard() {
     trpc.admin.updateRejectionStatus.useMutation({
       onSuccess: () => {
         toast.success("Rejection status updated");
-        refetchRejections();
-        refetchAuditLogs();
       },
       onError: error => {
         toast.error(error.message);
@@ -119,8 +121,6 @@ export default function AdminDashboard() {
   const deleteItemMutation = trpc.admin.deleteItem.useMutation({
     onSuccess: () => {
       toast.success("Listing deleted successfully");
-      refetchReports();
-      refetchAuditLogs();
     },
     onError: error => {
       toast.error(error.message);
@@ -143,7 +143,7 @@ export default function AdminDashboard() {
   };
 
   const handleDeleteListing = (itemId: number) => {
-    if (confirm("Are you sure you want to permanently delete this listing?")) {
+    if (confirm("Are you sure you want to remove this listing?")) {
       deleteItemMutation.mutate({ itemId });
     }
   };
@@ -153,6 +153,7 @@ export default function AdminDashboard() {
       <h1 className="text-3xl font-bold mb-8">Admin Dashboard</h1>
 
       {/* Stats Section */}
+      {statsError ? <QueryFailure error={statsError} subject="Statistics" retry={retryStats} /> :
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-7">
         <Card className="gap-2">
           <CardHeader>
@@ -163,7 +164,7 @@ export default function AdminDashboard() {
               <div className="w-24 h-10 skeleton-shimmer rounded-lg" />
             ) : (
               <p className="text-4xl font-bold text-primary font-tabular">
-                {stats?.totalUsers || 0}
+                {stats?.totalUsers ?? "Unavailable"}
               </p>
             )}
           </CardContent>
@@ -178,7 +179,7 @@ export default function AdminDashboard() {
               <div className="w-24 h-10 skeleton-shimmer rounded-lg" />
             ) : (
               <p className="text-4xl font-bold text-primary font-tabular">
-                {stats?.totalItems || 0}
+                {stats?.totalItems ?? "Unavailable"}
               </p>
             )}
           </CardContent>
@@ -193,29 +194,33 @@ export default function AdminDashboard() {
               <div className="w-24 h-10 skeleton-shimmer rounded-lg" />
             ) : (
               <p className="text-4xl font-bold text-primary font-tabular">
-                {stats?.totalDeals || 0}
+                {stats?.totalDeals ?? "Unavailable"}
               </p>
             )}
           </CardContent>
         </Card>
       </div>
 
+      }
       {/* Main Content Tabs */}
-      <Tabs defaultValue="users" className="space-y-6">
+      <Tabs value={tab} onValueChange={setTab} className="space-y-6">
         <TabsList
           aria-label="Administration"
-          className="grid h-auto w-full grid-cols-2 gap-1 md:w-fit md:grid-cols-4"
+          className="grid h-auto w-full grid-cols-2 gap-1 md:w-fit md:grid-cols-5"
         >
           <TabsTrigger value="users">Users</TabsTrigger>
           <TabsTrigger value="reports">Reports</TabsTrigger>
           <TabsTrigger value="rejections">Rejections</TabsTrigger>
           <TabsTrigger value="audit">Audit logs</TabsTrigger>
+          <TabsTrigger value="disputes">Disputes</TabsTrigger>
         </TabsList>
+        <TabsContent value="disputes"><Disputes /></TabsContent>
 
         <TabsContent value="users">
+          {usersQuery.error ? <QueryFailure error={usersQuery.error} subject="Users" retry={usersQuery.refetch} /> : <>
           <Card>
             <CardContent className="p-0">
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Scrollable records">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -282,12 +287,23 @@ export default function AdminDashboard() {
               </div>
             </CardContent>
           </Card>
+          {usersQuery.data && <><p className="text-sm text-muted-foreground mt-3">{usersQuery.data.total} records</p>
+            <Pager label="users" info={usersQuery.data} change={usersPage.setPage} /></>}
+          </>}
         </TabsContent>
 
         <TabsContent value="reports">
+          <label className="flex gap-2 items-center mb-3">
+            <input type="checkbox" checked={reportsPending} onChange={e => {
+              setReportsPending(e.target.checked);
+              reportsPage.setPage(1);
+            }} />
+            Open reports only
+          </label>
+          {reportsQuery.error ? <QueryFailure error={reportsQuery.error} subject="Reports" retry={reportsQuery.refetch} /> : <>
           <Card>
             <CardContent className="p-0">
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Scrollable records">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -336,6 +352,7 @@ export default function AdminDashboard() {
                             </span>
                           </TableCell>
                           <TableCell>
+                            <span className="block text-xs text-muted-foreground">{r.securityAlert ? "PIN alert" : "User report"}</span>
                             <span className="capitalize">{r.reason}</span>
                           </TableCell>
                           <TableCell
@@ -410,12 +427,16 @@ export default function AdminDashboard() {
               </div>
             </CardContent>
           </Card>
+          {reportsQuery.data && <><p className="text-sm text-muted-foreground mt-3">{reportsQuery.data.total} records</p>
+            <Pager label="reports" info={reportsQuery.data} change={reportsPage.setPage} /></>}
+          </>}
         </TabsContent>
 
         <TabsContent value="audit">
+          {auditLogsQuery.error ? <QueryFailure error={auditLogsQuery.error} subject="Audit" retry={auditLogsQuery.refetch} /> : <>
           <Card>
             <CardContent className="p-0">
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Scrollable records">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -481,12 +502,23 @@ export default function AdminDashboard() {
               </div>
             </CardContent>
           </Card>
+          {auditLogsQuery.data && <><p className="text-sm text-muted-foreground mt-3">{auditLogsQuery.data.total} records</p>
+            <Pager label="audit" info={auditLogsQuery.data} change={auditLogsPage.setPage} /></>}
+          </>}
         </TabsContent>
 
         <TabsContent value="rejections">
+          <label className="flex gap-2 items-center mb-3">
+            <input type="checkbox" checked={rejectionsPending} onChange={e => {
+              setRejectionsPending(e.target.checked);
+              rejectionsPage.setPage(1);
+            }} />
+            Pending rejections only
+          </label>
+          {rejectionsQuery.error ? <QueryFailure error={rejectionsQuery.error} subject="Rejections" retry={rejectionsQuery.refetch} /> : <>
           <Card>
             <CardContent className="p-0">
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Scrollable records">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -535,7 +567,7 @@ export default function AdminDashboard() {
                             <TableCell>
                               <div className="flex items-center gap-3">
                                 {rej.imageUrl && (
-                                  <img
+                                  <ReviewPhoto key={rej.imageUrl}
                                     src={rej.imageUrl}
                                     alt={rej.title}
                                     className="w-12 h-12 object-cover rounded border"
@@ -623,11 +655,11 @@ export default function AdminDashboard() {
                                       })
                                     }
                                     disabled={
-                                      approveRejectionMutation.isPending
+                                      !rej.origin || approveRejectionMutation.isPending
                                     }
                                     className="h-8 text-xs border-green-600 text-green-600 hover:bg-green-50"
                                   >
-                                    Approve Listing
+                                    {rej.origin === "edit" ? `Approve edit #${rej.originalItemId}` : rej.origin ? "Approve listing" : "Resubmit required"}
                                   </Button>
                                   <Button
                                     variant="ghost"
@@ -657,8 +689,42 @@ export default function AdminDashboard() {
               </div>
             </CardContent>
           </Card>
+          {rejectionsQuery.data && <><p className="text-sm text-muted-foreground mt-3">{rejectionsQuery.data.total} records</p>
+            <Pager label="rejections" info={rejectionsQuery.data} change={rejectionsPage.setPage} /></>}
+          </>}
         </TabsContent>
       </Tabs>
     </div>
   );
+}
+
+function Disputes() {
+  const toast = useToast();
+  const state = usePage();
+  const queue = trpc.admin.queues.frozen.useQuery({page:state.page});
+  useClamp(state, queue.data);
+  const resolve = trpc.admin.resolveFrozenDeal.useMutation({
+    onSuccess: () => { toast.success("Decision recorded"); },
+    onError: error => toast.error(error.message),
+  });
+  if (queue.isLoading) return <p>Loading disputes…</p>;
+  if (queue.error) return <QueryFailure error={queue.error} subject="Disputes" retry={queue.refetch} />;
+  return <Card><CardHeader><CardTitle>Frozen deals</CardTitle></CardHeader>
+    <CardContent className="space-y-4">
+      {queue.data && <Pager label="Disputes" info={queue.data} change={state.setPage} />}
+      {!queue.data?.rows.length && <p>No deals awaiting review.</p>}
+      {queue.data?.rows.map(row => <div key={row.id} className="rounded-xl border p-4 space-y-2">
+        <p>Deal #{row.id} · Item #{row.itemId} · {row.status} · Disputes {row.disputes}</p>
+        <p>{row.evidenceAt ? "Buyer reference submitted " + new Date(row.evidenceAt).toLocaleString() : "No buyer reference recorded"}</p>
+        <p className="text-sm text-muted-foreground">Cancellation retains evidence. BorrowBox cannot reverse payments.</p>
+        {(["REOPEN","CANCEL"] as const).map(decision =>
+        <Button key={decision} className="mr-2" variant={decision === "CANCEL" ? "destructive" : "outline"} disabled={resolve.isPending} onClick={() => {
+          const reason = prompt(`${decision} deal #${row.id}? Enter an audit reason without payment details.`)?.trim();
+          if (reason && (row.status === "DISPUTED" || row.status === "NEEDS_ATTENTION")) {
+            resolve.mutate({decision,dealId:row.id, status:row.status, version:row.version, reason});
+          }
+        }}>{decision === "CANCEL" ? "Cancel after review" : "Reopen for handover"}</Button>)}
+      </div>)}
+    </CardContent>
+  </Card>;
 }

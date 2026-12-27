@@ -11,6 +11,7 @@ import {
 interface DealTimelineProps {
   dealId: number;
   currentStatus: string;
+  createdAt?: Date | string;
   isBuyer?: boolean;
   pinAttempts?: number;
   pinLockedAt?: any;
@@ -33,7 +34,7 @@ const STEPS: Step[] = [
     description: "Deal created",
     nextStepGuide: {
       buyer:
-        "Contact the seller via in-app chat or WhatsApp to arrange a campus meetup.",
+        "Contact the seller via in-app chat to arrange a campus meetup.",
       seller:
         "Coordinate with buyer to agree on a convenient campus location and time.",
     },
@@ -54,7 +55,7 @@ const STEPS: Step[] = [
     description: "Handshake & PIN code",
     nextStepGuide: {
       buyer:
-        "Confirm delivery to view the secure UPI QR code and access your 6-digit PIN.",
+        "After confirming delivery, check payment details before sharing your 6-digit PIN.",
       seller:
         "Verify UPI payment in your banking app, then ask buyer for their 6-digit PIN.",
     },
@@ -62,10 +63,10 @@ const STEPS: Step[] = [
   {
     id: "PAID",
     title: "4. Completed",
-    description: "Delivered & Paid",
+    description: "Completion recorded",
     nextStepGuide: {
       buyer: "Deal complete! Write a review to build campus trust.",
-      seller: "Payment received & deal complete! Write a review for the buyer.",
+      seller: "Completion recorded. Check your own account for payment.",
     },
   },
 ];
@@ -73,6 +74,7 @@ const STEPS: Step[] = [
 export const DealTimeline: React.FC<DealTimelineProps> = ({
   dealId,
   currentStatus,
+  createdAt,
   isBuyer = false,
   pinAttempts = 0,
   pinLockedAt = null,
@@ -81,7 +83,9 @@ export const DealTimeline: React.FC<DealTimelineProps> = ({
   const { data: events } = trpc.deals.getEvents.useQuery(
     { dealId },
     {
-      enabled: !!dealId && !isTerminal,
+      enabled: !!dealId,
+      refetchOnMount: isTerminal ? "always" : true,
+      refetchOnWindowFocus: !isTerminal,
       refetchInterval: query => {
         if (isTerminal) return false;
         const updates = query.state?.dataUpdateCount ?? 0;
@@ -118,16 +122,13 @@ export const DealTimeline: React.FC<DealTimelineProps> = ({
 
   // Helper to find event timestamp for a given status step
   const getTimestampForStep = (stepId: string) => {
-    if (!events) return null;
-    const match = events.find(
-      e =>
-        e.toStatus === stepId ||
-        (stepId === "OPEN" && e.fromStatus === "OPEN") ||
-        (stepId === "DELIVERED" &&
-          (e.toStatus === "DELIVERED" || e.toStatus === "CONFIRMED"))
-    );
-    if (!match) return null;
-    return new Date(match.timestamp).toLocaleTimeString([], {
+    const recent = [...(events ?? [])].reverse();
+    const reopened = recent.findIndex(e => e.toStatus === "OPEN");
+    const current = reopened === -1 ? recent : recent.slice(0, reopened + 1);
+    const time = current.find(e => e.toStatus === stepId)?.timestamp ??
+      (stepId === "OPEN" ? createdAt : null);
+    if (!time) return null;
+    return new Date(time).toLocaleTimeString([], {
       hour: "2-digit",
       minute: "2-digit",
       month: "short",
@@ -146,7 +147,7 @@ export const DealTimeline: React.FC<DealTimelineProps> = ({
         </h4>
         {isFrozen && (
           <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-orange-500/10 text-orange-700 dark:text-orange-400 border border-orange-500/20">
-            {currentStatus === "CANCELLED" ? "Cancelled" : "Frozen / Disputed"}
+            {currentStatus === "CANCELLED" ? "Cancelled" : "Frozen / Disputed"} {getTimestampForStep(currentStatus)}
           </span>
         )}
       </div>

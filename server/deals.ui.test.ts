@@ -26,10 +26,28 @@ vi.mock("@/lib/trpc", () => {
 });
 
 describe("Deal handoff screens", () => {
+  it.each([2, 3])("shows applicable recovery after %i disputes", disputeCount => {
+    const deal = {
+      id: 1, buyerId: 2, sellerId: 3, status: "CONFIRMED", buyerConfirmed: 1,
+      amount: "15.00", item: { title: "Book", status: "DELIVERED" },
+      pinAttempts: 3, pinLockedAt: new Date(), disputeCount, canRaiseDispute: disputeCount < 3,
+    };
+    readDeal.mockReturnValue({ data: deal });
+    for (const children of [createElement(BuyerConfirmation), createElement(DealCard, {
+      deal, statusFlow, statusLabels, onStatusUpdate: vi.fn(), onCancel: vi.fn(), isUpdating: false,
+    })]) {
+      const html = renderToStaticMarkup(createElement(Router, { ssrPath: "/", children }));
+      expect(html.includes("Raise a Problem")).toBe(disputeCount < 3);
+      expect(html.includes("manual review")).toBe(disputeCount === 3);
+      expect(html).not.toContain("Reveal my PIN");
+    }
+  });
+
   it.each([
     ["DELIVERED", 0, false],
     ["CONFIRMED", 0, false],
     ["CONFIRMED", 1, true],
+    ["DISPUTED", 0, false],
     ["DISPUTED", 1, false],
     ["NEEDS_ATTENTION", 1, false],
     ["CANCELLED", 1, false],
@@ -55,9 +73,27 @@ describe("Deal handoff screens", () => {
     if (status === "DISPUTED") expect(buyer).toContain("Submit Payment Evidence");
     const seller = renderToStaticMarkup(createElement(Router, {
       ssrPath: "/", children: createElement(DealCard, {
-        deal, statusFlow, statusLabels, onStatusUpdate: vi.fn(), onCancel: vi.fn(), isUpdating: false,
+        deal: { ...deal, paymentNote: "BBX-1-123abc" }, statusFlow, statusLabels, onStatusUpdate: vi.fn(), onCancel: vi.fn(), isUpdating: false,
       }),
     }));
+    if (ready) {
+      expect(seller).toContain('aria-label="6-digit security verification PIN"');
+      expect(seller).toContain("3 of 3 remaining");
+    }
+    expect(seller.includes("BBX-1-123abc")).toBe(ready);
     expect(seller.includes("Complete the Deal (Secure Handshake)")).toBe(ready);
   });
+});
+
+it.each([
+  ["FORBIDDEN", "permission"], ["NOT_FOUND", "Deal not found"],
+  ["SERVICE_UNAVAILABLE", "Could not load deal"], ["UNAUTHORIZED", "Sign in"],
+])("distinguishes confirmation errors %s", (code, label) => {
+  readDeal.mockReturnValue({error:{data:{code},message:"private details"}});
+  const html = renderToStaticMarkup(createElement(Router, {
+    ssrPath: "/", children: createElement(BuyerConfirmation),
+  }));
+  expect(html).toContain(label);
+  expect(html).not.toContain("private details");
+  expect(html).toContain("Try again");
 });

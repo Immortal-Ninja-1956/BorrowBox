@@ -1,10 +1,13 @@
+import { AuthUnavailable, PublicError } from "./errors";
+import { verifiedIdentity } from "./identity";
 import type { Request } from "express";
 import * as db from "../db";
 import type { User } from "../../drizzle/schema";
 import { createClient } from "@supabase/supabase-js";
-import * as cookie from "cookie";
+import { z } from "zod";
+import { resolveAccount } from "../accounts";
 import crypto from "crypto";
-import { TRPCError } from "@trpc/server";
+
 
 // Initialize the Supabase backend client.
 // The anon key is sufficient here — we only need to verify the user's JWT.
@@ -17,124 +20,87 @@ if (!supabaseUrl || !supabaseAnonKey) {
   );
 }
 
-const supabase = createClient(supabaseUrl, supabaseAnonKey);
-
-/**
- * The only email domain permitted on this platform.
- *
- * This constant is enforced server-side on EVERY authenticated request.
- * The client also validates this in Register.tsx, but that check can be
- * bypassed trivially by calling the Supabase public API directly with
- * any email. This server-side guard ensures that even a valid Supabase
- * JWT issued to a non-VIT email will never produce a local user record
- * and will be rejected by every protectedProcedure on this server.
- */
-const ALLOWED_EMAIL_DOMAIN = "@vitstudent.ac.in";
-
-function isAllowedEmail(email: string): boolean {
-  return email.toLowerCase().endsWith(ALLOWED_EMAIL_DOMAIN);
-}
+const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+  auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  global: { fetch: (input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(8000) }) },
+});
 
 export function hashToken(token: string): string {
   return crypto.createHash("sha256").update(token).digest("hex");
 }
 
+function invalid(): never {
+  throw new PublicError({ code: "UNAUTHORIZED", message: "Invalid or expired session. Sign in again." });
+}
+
+const claims = z.object({
+  sub: z.string().uuid(),
+  session_id: z.string().uuid(),
+  exp: z.number().int(),
+  amr: z.array(z.object({ method: z.string() })).optional(),
+});
+
+// The payload is only used after getUser has verified this exact bearer.
+function verifiedSession(token: string, subject: string) {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) invalid();
+    const jwt = claims.parse(JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")));
+    if (jwt.sub.toLowerCase() !== subject || jwt.exp <= Date.now() / 1000) invalid();
+    return { sessionHash: hashToken("session:" + jwt.session_id.toLowerCase()),
+      methods: jwt.amr?.map(entry => entry.method) ?? [] };
+  } catch {
+    return invalid();
+  }
+}
+
+export async function authenticateSession(req: Request, revocationOnly = false) {
+  const header = req.headers.authorization;
+  if (header === undefined) return null;
+  const token = /^Bearer ([^\s,]+)$/i.exec(header)?.[1];
+  if (!token) invalid();
+
+  const result = await supabase.auth.getUser(token).catch(() => { throw new AuthUnavailable("verify"); });
+  if (result.error) {
+    if ([400, 401, 403, 404, 422].includes(result.error.status ?? 0)) invalid();
+    throw new AuthUnavailable("verify");
+  }
+  const user = result.data?.user;
+  if (!user) invalid();
+  // Revoking one's own verified session must remain possible after a ban,
+  // eligibility loss or provisioning failure. It grants no application access.
+  if (revocationOnly) {
+    if (typeof user.id !== "string") invalid();
+    return { sessionHash: verifiedSession(token, user.id.toLowerCase()).sessionHash, user: null };
+  }
+  const { subject, email } = verifiedIdentity(user);
+  const { sessionHash, methods } = verifiedSession(token, subject);
+  // Only Supabase-verified identity records can authorize a new account.
+  // Reject ambiguous OAuth sessions even when an email login already exists.
+  const oauth = methods.includes("oauth");
+  if (!oauth && !methods.some(m => ["password", "recovery", "otp"].includes(m))) invalid();
+  const identities = user.identities ?? [];
+  const google = identities.filter(i => i.provider === "google");
+  const data = google[0]?.identity_data;
+  const verifiedGoogle = oauth && google.length === 1 &&
+    identities.every(i => i.provider === "google" || i.provider === "email") &&
+    google[0].user_id?.toLowerCase() === subject && data?.email_verified === true &&
+    typeof data.email === "string" && data.email.toLowerCase() === email;
+  if (oauth && !verifiedGoogle) {
+    throw new PublicError({ code: "FORBIDDEN", message: "Use your verified VIT Google account." });
+  }
+  try {
+    if (await db.isTokenRevoked(hashToken(token)) || await db.isSessionRevoked(sessionHash)) {
+      throw new PublicError({ code: "UNAUTHORIZED", message: "Session revoked. Sign in again." });
+    }
+    const account = await resolveAccount(subject, email, user.user_metadata?.full_name, verifiedGoogle);
+    return { user: account, sessionHash };
+  } catch (error) {
+    if (error instanceof PublicError) throw error;
+    throw new AuthUnavailable("account");
+  }
+}
+
 export async function authenticateRequest(req: Request): Promise<User | null> {
-  // 1. Extract Bearer token from either Authorization header or cookie
-  let token: string | undefined;
-
-  // Try extracting from Authorization header first
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith("Bearer ")) {
-    token = authHeader.split(" ")[1];
-  }
-
-  // Fallback: extract from cookie
-  if (!token && req.headers.cookie) {
-    try {
-      const parsedCookies = cookie.parse(req.headers.cookie);
-      token = parsedCookies["sb-access-token"];
-    } catch (err) {
-      console.error("[Auth] Error parsing request cookies:", err);
-    }
-  }
-
-
-
-  // If a token is asserted, we MUST verify it. Fail-closed.
-  if (token) {
-    // Check if token has been revoked (e.g., via logout)
-    const tokenHash = hashToken(token);
-    if (await db.isTokenRevoked(tokenHash)) {
-      console.warn("[Auth] Rejected revoked token attempt");
-      throw new TRPCError({
-        code: "UNAUTHORIZED",
-        message: "Session token has been revoked",
-      });
-    }
-
-    try {
-      // 2. Verify token with Supabase
-      const {
-        data: { user: authUser },
-        error,
-      } = await supabase.auth.getUser(token);
-
-      if (error || !authUser || !authUser.email) {
-        console.warn(`[Auth] Supabase token verification failed: ${error?.message || "No user payload"}`);
-        throw new TRPCError({
-          code: "UNAUTHORIZED",
-          message: error?.message || "Invalid or expired session token",
-        });
-      }
-
-      // 3. Enforce email domain restriction — only @vitstudent.ac.in allowed
-      if (!isAllowedEmail(authUser.email)) {
-        console.warn(`[Auth] Rejected non-VIT email: ${authUser.email}`);
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: `Only ${ALLOWED_EMAIL_DOMAIN} college emails are allowed on this platform.`,
-        });
-      }
-
-      // 4. Look up local DB user record (case-insensitive)
-      const userEmail = authUser.email.toLowerCase();
-      let user = await db.getUserByEmail(userEmail);
-
-      // 5. Auto-create local record on first sign-in via Supabase.
-      if (!user) {
-        const userId = await db.createUser({
-          email: userEmail,
-          name:
-            authUser.user_metadata?.full_name ||
-            userEmail.split("@")[0],
-        });
-        // Mark as verified — Supabase already enforced email confirmation
-        await db.verifyUserEmail(userId);
-        user = await db.getUserById(userId);
-      }
-
-      // 6. Reject banned users
-      if (!user || user.isBanned === 1) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "Your account has been banned.",
-        });
-      }
-
-      return user ?? null;
-    } catch (err) {
-      if (err instanceof TRPCError) {
-        throw err;
-      }
-      console.error("[Auth] Transient or network error during authentication verification:", err);
-      throw new TRPCError({
-        code: "UNAUTHORIZED",
-        message: "Authentication service is currently unavailable.",
-      });
-    }
-  }
-
-  // If no token was asserted, we proceed as guest
-  return null;
+  return (await authenticateSession(req))?.user ?? null;
 }

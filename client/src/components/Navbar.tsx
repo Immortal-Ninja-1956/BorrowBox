@@ -19,7 +19,7 @@ export function Brand() {
 
 export default function Navbar() {
   const { user, logout, loading } = useAuth();
-  const [path, navigate] = useLocation();
+  const [path] = useLocation();
   const { theme, toggleTheme } = useTheme();
   const [open, setOpen] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -93,10 +93,7 @@ export default function Navbar() {
   const secondary = user ? (
     <Button
       variant="ghost"
-      onClick={async () => {
-        await logout();
-        navigate("/");
-      }}
+      onClick={logout}
     >
       <LogOut />
       Sign out

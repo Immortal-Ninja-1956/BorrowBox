@@ -3,12 +3,12 @@ import { usePageMetadata } from "@/_core/hooks/usePageMetadata";
 import ItemForm, { ItemFormData } from "@/components/ItemForm";
 import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
-import { toast } from "sonner";
+import { useToast } from "@/components/Notifications";
 import { Link, useLocation, useParams } from "wouter";
 
 export default function EditPost() {
+  const toast = useToast();
   const { isAuthenticated, user, loading: authLoading } = useAuth();
-  const utils = trpc.useUtils();
   const [, setLocation] = useLocation();
   const { id } = useParams<{ id: string }>();
   const itemId = parseInt(id || "0");
@@ -29,7 +29,6 @@ export default function EditPost() {
 
   const updateItemMutation = trpc.items.update.useMutation({
     onSuccess: () => {
-      void utils.items.invalidate();
       toast.success("Listing updated successfully!");
       setLocation(`/item/${itemId}`);
     },
@@ -46,7 +45,8 @@ export default function EditPost() {
       amount: formData.amount,
       category: formData.category,
       condition: formData.condition,
-      imageUrl: formData.imageUrl,
+      mediaId: formData.mediaId,
+      imageUrl: formData.mediaId ? undefined : formData.imageUrl,
     });
   };
 
@@ -102,8 +102,7 @@ export default function EditPost() {
         description: item.description || "",
         amount: String(item.amount),
         category: item.category || "Other",
-        // Older listings may use Poor. Omit it to preserve the stored value.
-        condition: item.condition === "Poor" ? undefined : item.condition,
+        condition: item.condition,
         imageUrl: item.imageUrl || "",
       }}
       onSubmit={handleSubmit}

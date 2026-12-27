@@ -17,7 +17,7 @@ export function usePageMetadata(title: string, description?: string) {
 
     const descContent =
       description ||
-      "BorrowBox is a peer-to-peer campus marketplace for students to buy, sell, rent, or share items with in-person meetups and secure UPI payments.";
+      "BorrowBox is a peer-to-peer campus marketplace for students to buy, sell, rent, or share items with in-person meetups and optional UPI payment instructions.";
     metaDescription.setAttribute("content", descContent);
   }, [title, description]);
 }

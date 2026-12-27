@@ -419,7 +419,7 @@ export default function Marketplace() {
                           utils.items.getById.prefetch({ id: item.id })
                         }
                       >
-                        <ListingImage item={item} eager={index < 3} />
+                        <ListingImage item={item} eager={index < 3} priority={index === 0} />
                         <div className="min-w-0 self-stretch flex flex-col">
                           <h2 className="line-clamp-2 break-words font-sans text-base leading-snug font-bold tracking-[-0.02em] group-hover:underline group-hover:underline-offset-4 sm:text-xl">
                             {item.title}

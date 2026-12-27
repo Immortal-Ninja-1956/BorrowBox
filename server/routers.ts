@@ -1,3 +1,10 @@
+import { queues, getAllUsersAdmin, getAllItemReportsAdmin, getAdminActions, getAllItemRejectionsAdmin, getFrozenDeals } from "./adminQueues";
+import { dashboardRouter } from "./dashboard";
+import { pageNumber } from "./pagination";
+import * as view from "./responses";
+import { normalizeDestination, whatsappChallenges } from "./whatsapp";
+import { deleteAccount } from "./accounts";
+import { AuthUnavailable, PublicError, logFailure } from "./_core/errors";
 import { systemRouter } from "./_core/systemRouter";
 import {
   publicProcedure,
@@ -7,16 +14,11 @@ import {
 } from "./_core/trpc";
 import { z } from "zod";
 
-import crypto from "crypto";
 import {
-  createUser,
-  getUserByEmail,
+  getDb,
   getUserById,
   getUsersByIds,
   updateUserProfile,
-  updateUserWhatsAppOtp,
-  verifyUserWhatsApp,
-  anonymizeUser,
   createItem,
   getItemById,
   getItemsBySellerId,
@@ -28,126 +30,72 @@ import {
   getDealsByItemId,
   getDealsBySellerId,
   getDealsByBuyerId,
-  cancelDealAsAdmin,
-  updateUserResetToken,
-  getUserByResetToken,
+  manageDealAsAdmin,
   createReview,
   getReviewsByDealId,
   getUserTrustScore,
   getUserReviews,
   getMessagesByDealId,
   createMessage,
-  incrementUserTokenVersion,
-  getAllUsersAdmin,
   updateUserBanStatus,
   getPlatformStats,
   createItemReport,
-  getAllItemReportsAdmin,
   updateItemReportStatus,
-  revokeToken,
+  revokeSession,
   getDealRawById,
-  updateDealPinData,
+  confirmDealPin,
   revealDealPin,
-  incrementPinAttempts,
-  lockDealPin,
   setDealUtr,
   isDuplicateUtr,
   setDealDisputed,
   completeDealAtomically,
   confirmDeliveryAtomically,
   advanceDealStatusAtomically,
-  logAdminAction,
-  getAdminActions,
+  removeListingAsAdmin,
   createItemRejection,
-  getAllItemRejectionsAdmin,
-  updateItemRejectionStatus,
+  dismissRejection,
   approveRejectionAndCreateItem,
   getDealEventsByDealId,
   getAllDealEventsAdmin,
   recomputeAllUserTrustScores,
   getSuggestedPrice,
-  checkGlobalPinLimit,
-  recordGlobalPinFailure,
   getCompletedDealsCountBySellerId,
   cancelDealAtomically,
   getItemReportByUserAndItem,
 } from "./db";
-import { generatePin, verifyPin, generateDealTag } from "./pin";
+import { generatePin, generateDealTag } from "./pin";
 import { canCompleteDeal } from "../shared/dealLifecycle";
-import { checkImageSafety } from "./vision";
+import { ownedPhoto } from "./media";
 import { checkTextModeration } from "./moderation";
-import { isValidCurrencyFormat } from "../shared/currency";
-// Custom auth logic removed, moved to Supabase
-import { TRPCError } from "@trpc/server";
+import { conditions, listingFields, recordId, requiredText, textField, upiId, upiName } from "../shared/validation";
 
-
+async function listingPhoto(owner: number, input: { imageUrl?: string; mediaId?: string }, current?: string | null) {
+  // An unchanged legacy URL stays on its original listing. It cannot be
+  // carried into a new listing or a separate moderation record.
+  if (!input.mediaId && (!input.imageUrl || input.imageUrl === current)) return null;
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  return ownedPhoto(db, owner, input.imageUrl ?? "", input.mediaId);
+}
 
 export const appRouter = router({
+  dashboard: dashboardRouter,
   system: systemRouter,
 
   auth: router({
     me: publicProcedure.query(opts => {
       if (!opts.ctx.user) return null;
-      const safe = opts.ctx.user;
-      return safe;
+      return view.session.parse(opts.ctx.user);
     }),
-    syncSession: publicProcedure
-      .input(z.object({ accessToken: z.string() }))
-      .mutation(async ({ ctx, input }) => {
-        const { getSessionCookieOptions } = await import("./_core/cookies");
-        ctx.res.cookie("sb-access-token", input.accessToken, getSessionCookieOptions(ctx.req));
-        return { success: true };
-      }),
-    clearSession: publicProcedure
-      .mutation(async ({ ctx }) => {
-        const { getSessionCookieOptions } = await import("./_core/cookies");
-        const { hashToken } = await import("./_core/auth");
-        const cookie = await import("cookie");
-
-        // 1. Extract the token to revoke
-        let token: string | undefined;
-        const authHeader = ctx.req.headers.authorization;
-        if (authHeader && authHeader.startsWith("Bearer ")) {
-          token = authHeader.split(" ")[1];
-        }
-        if (!token && ctx.req.headers.cookie) {
-          try {
-            const parsedCookies = cookie.parse(ctx.req.headers.cookie);
-            token = parsedCookies["sb-access-token"];
-          } catch (err) {
-            console.error("[Auth] Error parsing cookie for revocation:", err);
-          }
-        }
-
-        // 2. Revoke the token if found
-        if (token) {
-          try {
-            const tokenHash = hashToken(token);
-            // Parse JWT expiry (exp is Unix timestamp in seconds)
-            const parts = token.split(".");
-            let expiresAt = new Date(Date.now() + 3600 * 1000); // fallback: 1 hour
-            if (parts.length === 3) {
-              const payloadJson = Buffer.from(parts[1], "base64").toString("utf-8");
-              const payload = JSON.parse(payloadJson);
-              if (payload && typeof payload.exp === "number") {
-                expiresAt = new Date(payload.exp * 1000);
-              }
-            }
-            await revokeToken(tokenHash, expiresAt);
-          } catch (err) {
-            console.error("[Auth] Failed to revoke session token:", err);
-          }
-        }
-
-        const options = getSessionCookieOptions(ctx.req);
-        ctx.res.clearCookie("sb-access-token", {
-          path: options.path,
-          domain: options.domain,
-          secure: options.secure,
-          sameSite: options.sameSite,
-        });
-        return { success: true };
-      }),
+    clearSession: publicProcedure.mutation(async ({ ctx }) => {
+      if (!ctx.sessionHash) throw new PublicError({ code: "UNAUTHORIZED", message: "A verified session is required." });
+      try {
+        await revokeSession(ctx.sessionHash);
+      } catch {
+        throw new AuthUnavailable("revoke");
+      }
+      return { success: true };
+    }),
   }),
 
   // User profile management
@@ -155,62 +103,36 @@ export const appRouter = router({
     updateProfile: protectedProcedure
       .input(
         z.object({
-          upiId: z
-            .string()
-            .max(64, "UPI ID must be 64 characters or fewer")
-            .regex(
-              /^[a-zA-Z0-9._-]+@[a-zA-Z0-9]+$/,
-              "Invalid UPI ID format (e.g. name@upi)"
-            )
-            .optional(),
-          upiName: z.string().max(80).optional(),
-          whatsapp: z
-            .string()
-            .optional()
-            .refine(val => {
-              if (!val) return true;
-              return /^\+\d{10,15}$/.test(val.replace(/\s+/g, ""));
-            }, "WhatsApp number must be in international format (e.g., +91XXXXXXXXXX)"),
-        })
+          upiId: upiId.nullable().optional(),
+          upiName: upiName.nullable().optional(),
+          whatsapp: z.string().max(40).optional(),
+        }).refine(v => (v.upiId === null) === (v.upiName === null) && Object.values(v).some(value => value !== undefined))
       )
       .mutation(async ({ ctx, input }) => {
-        const cleanedInput = {
-          ...input,
-          whatsapp: input.whatsapp
-            ? input.whatsapp.replace(/\s+/g, "")
-            : input.whatsapp,
-        };
-
-        // If whatsapp changed, set whatsappVerified to 0
-        const currentUser = await getUserById(ctx.user.id);
-        const dataToUpdate: any = { ...cleanedInput };
-        if (
-          currentUser &&
-          cleanedInput.whatsapp &&
-          currentUser.whatsapp !== cleanedInput.whatsapp
-        ) {
-          dataToUpdate.whatsappVerified = 0;
+        // Compatibility for older profile clients. Never accept a verification flag.
+        const whatsapp = input.whatsapp === undefined ? undefined : normalizeDestination(input.whatsapp);
+        if (input.whatsapp?.trim() && !whatsapp) {
+          throw new PublicError({ code: "BAD_REQUEST", message: "Enter an international number with country code." });
         }
-
-        await updateUserProfile(ctx.user.id, dataToUpdate);
+        await updateUserProfile(ctx.user.id, { ...input, whatsapp });
         return { success: true };
       }),
 
     deleteAccount: protectedProcedure
+      .input(z.object({ confirm: z.literal("DELETE") }))
       .mutation(async ({ ctx }) => {
-        await anonymizeUser(ctx.user.id);
+        await deleteAccount(ctx.user.id);
         return { success: true };
       }),
 
     getProfile: protectedProcedure.query(async ({ ctx }) => {
       const user = await getUserById(ctx.user.id);
       if (!user) return null;
-      const safe = user;
-      return safe;
+      return view.self.parse(user);
     }),
 
     getProfileById: protectedProcedure
-      .input(z.object({ userId: z.number() }))
+      .input(z.object({ userId: recordId, itemId: recordId.optional() }))
       .query(async ({ input }) => {
         const user = await getUserById(input.userId);
         if (!user) return null;
@@ -218,14 +140,14 @@ export const appRouter = router({
         return {
           id: user.id,
           name: user.name,
-          whatsapp: user.whatsapp,
+          whatsapp: null,
           whatsappVerified: user.whatsappVerified,
           trustScore,
         };
       }),
 
     getPublicProfileById: publicProcedure
-      .input(z.object({ userId: z.number() }))
+      .input(z.object({ userId: recordId }))
       .query(async ({ input }) => {
         const user = await getUserById(input.userId);
         if (!user) return null;
@@ -237,15 +159,14 @@ export const appRouter = router({
 
         const completedDealsCount = await getCompletedDealsCountBySellerId(input.userId);
 
-        const allReviews = await getUserReviews(input.userId);
-        const reviews = allReviews.slice(0, 5);
+        const reviews = await getUserReviews(input.userId, 5);
         
         const reviewerIds = Array.from(new Set(reviews.map(r => r.reviewerId)));
         const reviewers = await getUsersByIds(reviewerIds);
         const reviewerMap = new Map(reviewers.map(u => [u.id, u.name]));
         
         const enrichedReviews = reviews.map(r => ({
-          ...r,
+          ...view.publicReview.parse(r),
           reviewerName: reviewerMap.get(r.reviewerId) || "Unknown User"
         }));
 
@@ -257,102 +178,39 @@ export const appRouter = router({
           whatsappVerified: user.whatsappVerified,
           trustScore,
           completedDealsCount,
-          activeListings,
+          activeListings: view.marketplace.array().parse(activeListings),
           reviews: enrichedReviews
         };
       }),
 
-    sendWhatsAppOtp: protectedProcedure.mutation(async ({ ctx }) => {
-      const user = await getUserById(ctx.user.id);
-      if (!user || !user.whatsapp) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "No WhatsApp number associated with this account",
-        });
-      }
-
-      // Generate 6-digit OTP
-      const otp = crypto.randomInt(100000, 999999).toString();
-      const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
-
-      await updateUserWhatsAppOtp(user.id, otp, expiresAt);
-
-      if (process.env.NODE_ENV !== "production") {
-        console.log("\n========================================================");
-        console.log(`[WhatsApp Simulator] TO: ${user.whatsapp}`);
-        console.log("--------------------------------------------------------");
-        console.log(`Your CampusCart WhatsApp verification code is: ${otp}`);
-        console.log(`This code will expire in 10 minutes.`);
-        console.log("========================================================\n");
-      } else {
-        console.log(`[WhatsApp] OTP sent to user ID: ${user.id}`);
-      }
-
-      return { success: true };
-    }),
-
+    sendWhatsAppOtp: protectedProcedure.mutation(({ ctx }) => whatsappChallenges.send(ctx.user.id)),
     verifyWhatsAppOtp: protectedProcedure
-      .input(
-        z.object({
-          otp: z.string().length(6, "OTP must be exactly 6 digits"),
-        })
-      )
-      .mutation(async ({ ctx, input }) => {
-        const user = await getUserById(ctx.user.id);
-        if (!user)
-          throw new TRPCError({
-            code: "UNAUTHORIZED",
-            message: "Unauthorized",
-          });
-
-        if (
-          !user.whatsappOtp ||
-          !user.whatsappOtpExpiresAt ||
-          user.whatsappOtp !== crypto.createHash("sha256").update(input.otp).digest("hex")
-        ) {
-          throw new TRPCError({ code: "BAD_REQUEST", message: "Invalid OTP" });
-        }
-
-        if (user.whatsappOtpExpiresAt.getTime() < Date.now()) {
-          throw new TRPCError({
-            code: "BAD_REQUEST",
-            message: "OTP has expired",
-          });
-        }
-
-        await verifyUserWhatsApp(user.id);
-        return { success: true };
-      }),
+      .input(z.object({ otp: z.string().regex(/^\d{6}$/) }))
+      .mutation(({ ctx, input }) => whatsappChallenges.verify(ctx.user.id, input.otp)),
   }),
 
-  // Items management
   items: router({
     create: protectedProcedure
       .input(
         z.object({
-          title: z.string().min(1).max(255, "Title must be 255 characters or fewer"),
-          description: z.string().max(4000, "Description is too long").optional(),
-          amount: z
-            .string()
-            .min(1)
-            .refine(val => isValidCurrencyFormat(val), "Price must be a valid positive currency amount up to 2 decimal places (e.g. 150 or 150.50)"),
-          imageUrl: z.string().optional(),
-          category: z.string().optional(),
-          condition: z
-            .enum(["New", "Like New", "Good", "Fair"])
-            .default("Good"),
+          ...listingFields.shape,
+          condition: listingFields.shape.condition.default("Good"),
+          imageUrl: textField(2048).optional(),
+          mediaId: z.uuid().optional(),
         })
       )
       .mutation(async ({ ctx, input }) => {
+        const photo = await listingPhoto(ctx.user.id, input);
         const textCheck = checkTextModeration(input.title, input.description);
         if (!textCheck.safe) {
           try {
             await createItemRejection({
+              origin: "create",
               userId: ctx.user.id,
               title: input.title,
               description: input.description,
               amount: input.amount,
-              imageUrl: input.imageUrl,
+              imageUrl: photo?.url ?? input.imageUrl,
               category: input.category,
               condition: input.condition,
               reason: textCheck.reason || "Your listing was flagged for restricted content. Please review your title and description.",
@@ -360,48 +218,36 @@ export const appRouter = router({
               status: "PENDING",
             });
           } catch (rejectionErr) {
-            console.error("[ItemRejection] Failed to record rejection in DB:", rejectionErr);
+            logFailure("ItemRejection");
           }
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: textCheck.reason || "Your listing was flagged for restricted content. Please review your title and description.",
           });
         }
 
-        if (input.imageUrl) {
-          const safety = await checkImageSafety(input.imageUrl);
-          if (!safety.safe) {
-            try {
-              await createItemRejection({
-                userId: ctx.user.id,
-                title: input.title,
-                description: input.description,
-                amount: input.amount,
-                imageUrl: input.imageUrl,
-                category: input.category,
-                condition: input.condition,
-                reason: safety.reason || "Image moderation flagged restricted content",
-                confidenceScores: JSON.stringify(safety.confidenceScores || { type: "IMAGE_SAFETY" }),
-                status: "PENDING",
-              });
-            } catch (rejectionErr) {
-              console.error("[ItemRejection] Failed to record image rejection in DB:", rejectionErr);
-            }
-            throw new TRPCError({
-              code: "BAD_REQUEST",
-              message: safety.reason || "That photo didn't pass our check. Please use a clear, real photo of the item you're selling.",
+        if (photo && !photo.approved) {
+          try {
+            await createItemRejection({
+              origin: "create",
+              userId: ctx.user.id,
+              title: input.title,
+              description: input.description,
+              amount: input.amount,
+              imageUrl: photo?.url ?? input.imageUrl,
+              category: input.category,
+              condition: input.condition,
+              reason: photo.reason || "Image moderation flagged restricted content",
+              confidenceScores: photo.confidenceScores,
+              status: "PENDING",
             });
+          } catch (rejectionErr) {
+            logFailure("ItemRejection");
           }
-        }
-
-        if (!ctx.user.whatsappVerified) {
-          const existing = await getItemsBySellerId(ctx.user.id);
-          if (existing.length >= 1) {
-            throw new TRPCError({
-              code: "FORBIDDEN",
-              message: "You've already posted 1 listing without verifying your WhatsApp. Verify your number to post more — it only takes a minute!",
-            });
-          }
+          throw new PublicError({
+            code: "BAD_REQUEST",
+            message: photo.reason || "That photo didn't pass our check. Please use a clear, real photo of the item you're selling.",
+          });
         }
 
         const itemId = await createItem({
@@ -409,34 +255,34 @@ export const appRouter = router({
           title: input.title,
           description: input.description,
           amount: input.amount,
-          imageUrl: input.imageUrl,
+          imageUrl: photo?.url ?? input.imageUrl,
           category: input.category,
           condition: input.condition,
         });
         return { success: true, itemId };
       }),
 
-    getById: publicProcedure
-      .input(z.object({ id: z.number() }))
+    getById: publicProcedure.output(view.listing.nullable())
+      .input(z.object({ id: recordId }))
       .query(async ({ input }) => await getItemById(input.id)),
 
-    getBySeller: publicProcedure
-      .input(z.object({ sellerId: z.number() }))
+    getBySeller: publicProcedure.output(view.listing.array())
+      .input(z.object({ sellerId: recordId }))
       .query(async ({ input }) => await getItemsBySellerId(input.sellerId)),
 
     getAll: publicProcedure
       .input(
         z
           .object({
-            limit: z.number().min(1).max(100).default(12),
-            offset: z.number().min(0).default(0),
+            limit: z.number().int().min(1).max(100).default(12),
+            offset: z.number().int().min(0).max(2147483647).default(0),
             search: z.string().optional(),
-            category: z.string().optional(),
-            sellerId: z.number().optional(),
+            category: textField(100).optional(),
+            sellerId: recordId.optional(),
             sortBy: z.string().optional(),
             minPrice: z.number().min(0).max(99999999.99).optional(),
             maxPrice: z.number().min(0).max(99999999.99).optional(),
-            conditions: z.array(z.enum(["New", "Like New", "Good", "Fair", "Poor"])).max(5).optional(),
+            conditions: z.array(z.enum(conditions)).max(5).optional(),
           })
           .optional()
       )
@@ -464,7 +310,7 @@ export const appRouter = router({
         const pagedItems = hasMore ? itemsList.slice(0, limit) : itemsList;
 
         return {
-          items: pagedItems,
+          items: view.marketplace.array().parse(pagedItems),
           nextOffset: hasMore ? offset + limit : null,
         };
       }),
@@ -472,24 +318,16 @@ export const appRouter = router({
     update: protectedProcedure
       .input(
         z.object({
-          id: z.number(),
-          title: z.string().max(255, "Title must be 255 characters or fewer").optional(),
-          description: z.string().max(4000, "Description is too long").optional(),
-          amount: z
-            .string()
-            .optional()
-            .refine(val => val === undefined || isValidCurrencyFormat(val), "Price must be a valid positive currency amount up to 2 decimal places (e.g. 150 or 150.50)"),
-          imageUrl: z.string().optional(),
-          category: z.string().optional(),
-          condition: z
-            .enum(["New", "Like New", "Good", "Fair"])
-            .optional(),
+          id: recordId,
+          ...listingFields.partial().shape,
+          imageUrl: textField(2048).optional(),
+          mediaId: z.uuid().optional(),
         })
       )
       .mutation(async ({ ctx, input }) => {
         const item = await getItemById(input.id);
         if (!item || item.sellerId !== ctx.user.id)
-          throw new TRPCError({ code: "FORBIDDEN", message: "Unauthorized" });
+          throw new PublicError({ code: "FORBIDDEN", message: "Unauthorized" });
 
         const finalTitle = input.title !== undefined ? input.title : item.title;
         const finalDescription = input.description !== undefined ? input.description : item.description;
@@ -497,15 +335,18 @@ export const appRouter = router({
         const finalCategory = input.category !== undefined ? input.category : item.category;
         const finalCondition = input.condition !== undefined ? input.condition : item.condition;
 
-        const textCheck = checkTextModeration(finalTitle, finalDescription);
+        const photo = await listingPhoto(ctx.user.id, input, item.imageUrl);
+        const textCheck = item.approvedText && finalTitle === item.title && (finalDescription ?? "") === (item.description ?? "")
+          ? { safe: true } : checkTextModeration(finalTitle, finalDescription);
         if (!textCheck.safe) {
           try {
             await createItemRejection({
+              origin: "edit", originalItemId: item.id, baseRevision: item.revision,
               userId: ctx.user.id,
               title: finalTitle,
               description: finalDescription,
               amount: finalAmount,
-              imageUrl: input.imageUrl || item.imageUrl,
+              imageUrl: photo?.url ?? input.imageUrl ?? item.imageUrl,
               category: finalCategory,
               condition: finalCondition,
               reason: textCheck.reason || "Your listing was flagged for restricted content. Please review your title and description.",
@@ -513,51 +354,49 @@ export const appRouter = router({
               status: "PENDING",
             });
           } catch (rejectionErr) {
-            console.error("[ItemRejection] Failed to record rejection in DB:", rejectionErr);
+            logFailure("ItemRejection");
           }
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: textCheck.reason || "Your listing was flagged for restricted content. Please review your title and description.",
           });
         }
 
-        if (input.imageUrl) {
-          const safety = await checkImageSafety(input.imageUrl);
-          if (!safety.safe) {
-            try {
-              await createItemRejection({
-                userId: ctx.user.id,
-                title: finalTitle,
-                description: finalDescription,
-                amount: finalAmount,
-                imageUrl: input.imageUrl,
-                category: finalCategory,
-                condition: finalCondition,
-                reason: safety.reason || "Image moderation flagged restricted content",
-                confidenceScores: JSON.stringify(safety.confidenceScores || { type: "IMAGE_SAFETY" }),
-                status: "PENDING",
-              });
-            } catch (rejectionErr) {
-              console.error("[ItemRejection] Failed to record image rejection in DB:", rejectionErr);
-            }
-            throw new TRPCError({
-              code: "BAD_REQUEST",
-              message: safety.reason || "That photo didn't pass our check. Please use a clear, real photo of the item you're selling.",
+        if (photo && !photo.approved) {
+          try {
+            await createItemRejection({
+              origin: "edit", originalItemId: item.id, baseRevision: item.revision,
+              userId: ctx.user.id,
+              title: finalTitle,
+              description: finalDescription,
+              amount: finalAmount,
+              imageUrl: photo?.url ?? input.imageUrl,
+              category: finalCategory,
+              condition: finalCondition,
+              reason: photo.reason || "Image moderation flagged restricted content",
+              confidenceScores: photo.confidenceScores,
+              status: "PENDING",
             });
+          } catch (rejectionErr) {
+            logFailure("ItemRejection");
           }
+          throw new PublicError({
+            code: "BAD_REQUEST",
+            message: photo.reason || "That photo didn't pass our check. Please use a clear, real photo of the item you're selling.",
+          });
         }
 
         if (item.status !== "OPEN") {
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "This listing is no longer editable since it's already been sold or completed.",
           });
         }
-        await updateItem(input.id, {
+        await updateItem(input.id, ctx.user.id, item.revision, {
           title: input.title,
           description: input.description,
           amount: input.amount,
-          imageUrl: input.imageUrl,
+          imageUrl: photo?.url ?? input.imageUrl,
           category: input.category,
           condition: input.condition,
         });
@@ -565,31 +404,31 @@ export const appRouter = router({
       }),
 
     delete: protectedProcedure
-      .input(z.object({ id: z.number() }))
+      .input(z.object({ id: recordId }))
       .mutation(async ({ ctx, input }) => {
         const item = await getItemById(input.id);
         if (!item || item.sellerId !== ctx.user.id)
-          throw new TRPCError({ code: "FORBIDDEN", message: "Unauthorized" });
-        await deleteItem(input.id);
+          throw new PublicError({ code: "FORBIDDEN", message: "Unauthorized" });
+        await deleteItem(input.id, ctx.user.id);
         return { success: true };
       }),
 
     report: protectedProcedure
       .input(
         z.object({
-          itemId: z.number(),
-          reason: z.string().min(1),
-          description: z.string().optional(),
+          itemId: recordId,
+          reason: requiredText(100),
+          description: textField(4000).optional(),
         })
       )
       .mutation(async ({ ctx, input }) => {
         const item = await getItemById(input.itemId);
         if (!item) {
-          throw new TRPCError({ code: "NOT_FOUND", message: "Item not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Item not found" });
         }
         const existingReport = await getItemReportByUserAndItem(input.itemId, ctx.user.id);
         if (existingReport) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "You have already reported this item.",
           });
@@ -603,39 +442,11 @@ export const appRouter = router({
         return { success: true };
       }),
 
-    testVision: protectedProcedure
-      .query(async () => {
-        const hasProj = !!process.env.GOOGLE_PROJECT_ID;
-        const hasEmail = !!process.env.GOOGLE_CLIENT_EMAIL;
-        const hasKey = !!process.env.GOOGLE_PRIVATE_KEY;
-        
-        let clientStatus = "Not initialized";
-        let errorMsg = null;
-        
-        try {
-          const testRes = await checkImageSafety("https://images.unsplash.com/photo-1541963463532-d68292c34b19");
-          clientStatus = `Checked test image, result: ${JSON.stringify(testRes)}`;
-        } catch (err: any) {
-          clientStatus = "Failed to run checkImageSafety function";
-          errorMsg = err.message || String(err);
-        }
-        
-        return {
-          env: {
-            GOOGLE_PROJECT_ID: hasProj ? "Present" : "Missing",
-            GOOGLE_CLIENT_EMAIL: hasEmail ? "Present" : "Missing",
-            GOOGLE_PRIVATE_KEY: hasKey ? `Present (length: ${process.env.GOOGLE_PRIVATE_KEY?.length})` : "Missing"
-          },
-          clientStatus,
-          errorMsg
-        };
-      }),
-
     getPriceSuggestion: publicProcedure
       .input(
         z.object({
-          category: z.string().optional(),
-          title: z.string().optional(),
+          category: textField(100).optional(),
+          title: textField(255).optional(),
         })
       )
       .query(async ({ input }) => {
@@ -648,42 +459,34 @@ export const appRouter = router({
     create: protectedProcedure
       .input(
         z.object({
-          itemId: z.number(),
+          itemId: recordId,
         })
       )
       .mutation(async ({ ctx, input }) => {
         const item = await getItemById(input.itemId);
         if (!item)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Item not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Item not found" });
         
-        const textCheck = checkTextModeration(item.title, item.description);
-        if (!textCheck.safe) {
-          throw new TRPCError({
-            code: "BAD_REQUEST",
-            message: textCheck.reason || "This item contains restricted keywords and cannot be transacted.",
-          });
-        }
-
         if (ctx.user.id === item.sellerId) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "FORBIDDEN",
             message: "Sellers cannot buy their own items",
           });
         }
         if (item.status !== "OPEN") {
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "This item is no longer open for offers.",
           });
         }
 
         const buyerId = ctx.user.id;
-        const otherDeals = await getDealsByItemId(input.itemId);
+        const otherDeals = await getDealsByItemId(input.itemId, buyerId);
         const hasExistingDeal = otherDeals.some(
           d => d.buyerId === buyerId && d.status !== "CANCELLED"
         );
         if (hasExistingDeal) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "You have already expressed interest in this item.",
           });
@@ -704,99 +507,78 @@ export const appRouter = router({
       }),
 
     getById: protectedProcedure
-      .input(z.object({ id: z.number() }))
+      .input(z.object({ id: recordId }))
       .query(async ({ ctx, input }) => {
         const deal = await getDealById(input.id);
         if (!deal) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "NOT_FOUND",
             message: "Deal not found",
           });
         }
         if (ctx.user.id !== deal.buyerId && ctx.user.id !== deal.sellerId) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "FORBIDDEN",
             message: "You are not authorized to view this deal.",
           });
         }
-        return deal;
+        return view.detail(deal, ctx.user.id);
       }),
 
     getByItem: protectedProcedure
-      .input(z.object({ itemId: z.number() }))
+      .input(z.object({ itemId: recordId, page: pageNumber.optional() }))
       .query(async ({ ctx, input }) => {
-        const allDeals = await getDealsByItemId(input.itemId);
-        if (allDeals.length === 0) return [];
-
         const item = await getItemById(input.itemId);
-        if (!item) {
-          throw new TRPCError({
-            code: "NOT_FOUND",
-            message: "Item not found",
-          });
-        }
-
-        if (ctx.user.id === item.sellerId) {
-          return allDeals;
-        }
-
-        return allDeals.filter(d => d.buyerId === ctx.user.id);
+        if (!item) throw new PublicError({ code: "NOT_FOUND", message: "Item not found" });
+        const buyer = ctx.user.id === item.sellerId ? undefined : ctx.user.id;
+        return (await getDealsByItemId(input.itemId, buyer, input.page)).map(view.offer);
       }),
 
     getBySeller: protectedProcedure.query(
-      async ({ ctx }) => await getDealsBySellerId(ctx.user.id)
+      async ({ ctx }) => (await getDealsBySellerId(ctx.user.id)).map(view.sellerDashboard)
     ),
 
     getByBuyer: protectedProcedure.query(
-      async ({ ctx }) => await getDealsByBuyerId(ctx.user.id)
+      async ({ ctx }) => (await getDealsByBuyerId(ctx.user.id)).map(view.dashboard)
     ),
 
     updateStatus: protectedProcedure
       .input(
         z.object({
-          dealId: z.number(),
+          dealId: recordId,
           status: z.enum(["OPEN", "Shipped", "DELIVERED"]),
         })
       )
       .mutation(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (ctx.user.id !== deal.sellerId) {
-          throw new TRPCError({ code: "FORBIDDEN" });
+          throw new PublicError({ code: "FORBIDDEN" });
         }
 
         await advanceDealStatusAtomically(input.dealId, deal.status, input.status, ctx.user.id);
 
-        // Notify buyer
-        if (deal.buyerId) {
-          const buyer = await getUserById(deal.buyerId);
-          if (buyer?.email) {
-            console.log(
-              `[Email] To ${buyer.email}: Your deal #${deal.id} status updated to ${input.status}`
-            );
-          }
-        }
         return { success: true };
       }),
 
     confirmDelivery: protectedProcedure
-      .input(z.object({ dealId: z.number() }))
+      .input(z.object({ dealId: recordId }))
       .mutation(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (ctx.user.id !== deal.buyerId) {
-          throw new TRPCError({ code: "FORBIDDEN" });
+          throw new PublicError({ code: "FORBIDDEN" });
         }
         if (deal.status !== "DELIVERED")
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "Deal must be DELIVERED before confirming",
           });
         const seller = await getUserById(deal.sellerId);
         let qrCode: string | undefined = undefined;
-        if (seller?.upiId && seller?.upiName) {
+        if (seller?.upiId?.trim() && seller.upiName?.trim()) {
           qrCode = generateUpiQrCode(
             seller.upiId,
             seller.upiName,
@@ -809,28 +591,28 @@ export const appRouter = router({
       }),
 
     getEvents: protectedProcedure
-      .input(z.object({ dealId: z.number() }))
+      .input(z.object({ dealId: recordId }))
       .query(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (ctx.user.id !== deal.buyerId && ctx.user.id !== deal.sellerId && ctx.user.role !== "admin") {
-          throw new TRPCError({ code: "FORBIDDEN", message: "Unauthorized" });
+          throw new PublicError({ code: "FORBIDDEN", message: "Unauthorized" });
         }
         return await getDealEventsByDealId(input.dealId);
       }),
 
     markPaid: protectedProcedure
-      .input(z.object({ dealId: z.number() }))
+      .input(z.object({ dealId: recordId }))
       .mutation(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (ctx.user.id !== deal.buyerId) {
-          throw new TRPCError({ code: "FORBIDDEN" });
+          throw new PublicError({ code: "FORBIDDEN" });
         }
         if (!canCompleteDeal(deal))
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "Must confirm delivery before marking as paid",
           });
@@ -840,19 +622,19 @@ export const appRouter = router({
       }),
 
     cancel: protectedProcedure
-      .input(z.object({ dealId: z.number() }))
+      .input(z.object({ dealId: recordId }))
       .mutation(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (ctx.user.id !== deal.buyerId && ctx.user.id !== deal.sellerId) {
-          throw new TRPCError({ code: "FORBIDDEN", message: "Unauthorized" });
+          throw new PublicError({ code: "FORBIDDEN", message: "Unauthorized" });
         }
         try {
           await cancelDealAtomically(input.dealId, ctx.user.id, deal.status);
         } catch (err: any) {
           if (err?.message === "CANNOT_CANCEL_TERMINAL") {
-            throw new TRPCError({
+            throw new PublicError({
               code: "BAD_REQUEST",
               message: "Cannot cancel a completed, cancelled, or disputed deal",
             });
@@ -860,176 +642,97 @@ export const appRouter = router({
           throw err;
         }
 
-        // Notify other party (simulation)
-        const otherPartyId =
-          ctx.user.id === deal.sellerId ? deal.buyerId : deal.sellerId;
-        if (otherPartyId) {
-          const otherUser = await getUserById(otherPartyId);
-          if (otherUser?.email) {
-            console.log(
-              `[Email] To ${otherUser.email}: Deal #${deal.id} has been cancelled.`
-            );
-          }
-        }
-
         return { success: true };
       }),
 
     getUpiQrCode: protectedProcedure
-      .input(z.object({ dealId: z.number() }))
+      .input(z.object({ dealId: recordId }))
       .query(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
-        if (ctx.user.id !== deal.buyerId && ctx.user.id !== deal.sellerId) {
-          throw new TRPCError({ code: "FORBIDDEN", message: "Unauthorized" });
-        }
-        return { qrCode: deal.upiQrCode };
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
+        if (ctx.user.id !== deal.buyerId) throw new PublicError({ code: "FORBIDDEN" });
+        return { qrCode: view.buyerQr(deal) };
       }),
 
     // ─── PIN-based deal completion procedures ─────────────────────────────
 
     getMyDealPin: protectedProcedure
-      .input(z.object({ dealId: z.number() }))
+      .input(z.object({ dealId: recordId }))
       .query(({ ctx, input }) => revealDealPin(input.dealId, ctx.user.id)),
 
     confirmWithPin: protectedProcedure
       .input(
         z.object({
-          dealId: z.number(),
+          dealId: recordId,
           pin: z.string().regex(/^\d{6}$/, "PIN must be exactly 6 digits"),
         })
       )
       .mutation(async ({ ctx, input }) => {
-        const deal = await getDealRawById(input.dealId);
-        if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
-        if (ctx.user.id !== deal.sellerId) {
-          throw new TRPCError({
-            code: "FORBIDDEN",
-            message: "Only the seller can confirm with PIN",
-          });
-        }
-        if (!canCompleteDeal(deal)) {
-          throw new TRPCError({
-            code: "BAD_REQUEST",
-            message: "PIN entry requires a confirmed delivery on an active deal.",
-          });
-        }
-        if (deal.pinLockedAt) {
-          throw new TRPCError({
-            code: "BAD_REQUEST",
-            message: "PIN entry is locked due to too many failed attempts. Please raise a dispute to unlock.",
-          });
-        }
-        if (!deal.pinHash) {
-          throw new TRPCError({
-            code: "INTERNAL_SERVER_ERROR",
-            message: "PIN hash is missing for this deal",
-          });
-        }
-
-        // Global sliding window PIN limit check (persisted in DB)
-        const isGlobalLocked = await checkGlobalPinLimit(ctx.user.id);
-        if (isGlobalLocked) {
-          throw new TRPCError({
-            code: "TOO_MANY_REQUESTS",
-            message: "Global PIN limit exceeded. Your account is temporarily locked from confirming deals.",
-          });
-        }
-
-        const isValid = await verifyPin(input.pin, deal.pinHash);
-        if (!isValid) {
-          // Record global failure in database
-          await recordGlobalPinFailure(ctx.user.id, deal.itemId);
-
-          const newAttempts = deal.pinAttempts + 1;
-          await incrementPinAttempts(input.dealId);
-          if (newAttempts >= 3) {
-            await lockDealPin(input.dealId);
-            throw new TRPCError({
-              code: "BAD_REQUEST",
-              message: "PIN is now locked after 3 failed attempts. Raise a dispute to reset.",
-            });
-          }
-          throw new TRPCError({
-            code: "BAD_REQUEST",
-            message: `Incorrect PIN. ${3 - newAttempts} attempt(s) remaining.`,
-          });
-        }
-
-        await completeDealAtomically(input.dealId, ctx.user.id, deal.status, deal.pinHash);
+        await confirmDealPin(input.dealId, ctx.user.id, input.pin);
         return { success: true };
       }),
 
     submitUtr: protectedProcedure
       .input(
         z.object({
-          dealId: z.number(),
+          dealId: recordId,
           utr: z.string().regex(/^\d{12}$/, "UTR must be exactly 12 digits"),
         })
       )
       .mutation(async ({ ctx, input }) => {
         const deal = await getDealRawById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (ctx.user.id !== deal.buyerId) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "FORBIDDEN",
             message: "Only the buyer can submit a UTR",
           });
         }
         if (!(["PAID", "DISPUTED"] as string[]).includes(deal.status)) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "UTR can only be submitted for completed or disputed deals",
           });
         }
         if (deal.utr) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "A UTR has already been submitted for this deal",
           });
         }
         const duplicate = await isDuplicateUtr(input.utr, input.dealId);
         if (duplicate) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "This UTR has already been used on another deal",
           });
         }
-        await setDealUtr(input.dealId, input.utr);
+        await setDealUtr(input.dealId, input.utr, ctx.user.id);
         return { success: true };
       }),
 
     raiseDispute: protectedProcedure
-      .input(z.object({ dealId: z.number() }))
+      .input(z.object({ dealId: recordId }))
       .mutation(async ({ ctx, input }) => {
         const deal = await getDealRawById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (ctx.user.id !== deal.buyerId && ctx.user.id !== deal.sellerId) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "FORBIDDEN",
             message: "Only participants can raise a dispute",
           });
         }
         if (["PAID", "CANCELLED"].includes(deal.status)) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "Cannot dispute a completed or cancelled deal",
           });
         }
         // Set status to DISPUTED
         await setDealDisputed(input.dealId, ctx.user.id, deal.status);
-        // Regenerate PIN (invalidates old one, resets attempts)
-        const newPin = await generatePin();
-        await updateDealPinData(input.dealId, {
-          pinHash: newPin.hash,
-          pinEncrypted: newPin.encrypted,
-          pinAttempts: 0,
-          pinLockedAt: null,
-        });
         return { success: true };
       }),
   }),
@@ -1039,17 +742,17 @@ export const appRouter = router({
     create: protectedProcedure
       .input(
         z.object({
-          dealId: z.number(),
-          rating: z.number().min(1).max(5),
-          comment: z.string().max(2000, "Review comment cannot exceed 2000 characters").optional(),
+          dealId: recordId,
+          rating: z.number().int().min(1).max(5),
+          comment: textField(2000).optional(),
         })
       )
       .mutation(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (deal.status !== "PAID")
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "Can only review completed deals",
           });
@@ -1064,14 +767,14 @@ export const appRouter = router({
           role = "seller";
           revieweeId = deal.buyerId!;
         } else {
-          throw new TRPCError({
+          throw new PublicError({
             code: "FORBIDDEN",
             message: "You are not part of this deal",
           });
         }
 
         if (revieweeId === ctx.user.id) {
-          throw new TRPCError({ code: 'BAD_REQUEST', message: 'Cannot review yourself' });
+          throw new PublicError({ code: 'BAD_REQUEST', message: 'Cannot review yourself' });
         }
 
         // Ensure user hasn't already reviewed this deal
@@ -1080,7 +783,7 @@ export const appRouter = router({
           r => r.reviewerId === ctx.user.id
         );
         if (hasReviewed) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "BAD_REQUEST",
             message: "You have already left a review for this deal",
           });
@@ -1099,53 +802,53 @@ export const appRouter = router({
       }),
 
     getByDeal: protectedProcedure
-      .input(z.object({ dealId: z.number() }))
+      .input(z.object({ dealId: recordId }))
       .query(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (deal.buyerId !== ctx.user.id && deal.sellerId !== ctx.user.id) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "FORBIDDEN",
             message: "Not a participant in this deal",
           });
         }
-        return await getReviewsByDealId(input.dealId);
+        return view.participantReview.array().parse(await getReviewsByDealId(input.dealId));
       }),
 
     getByUser: publicProcedure
-      .input(z.object({ userId: z.number() }))
+      .input(z.object({ userId: recordId, page: pageNumber.optional() }))
       .query(async ({ input }) => {
-        const reviews = await getUserReviews(input.userId);
+        const reviews = await getUserReviews(input.userId, 10, input.page);
         const trustScore = await getUserTrustScore(input.userId);
-        return { reviews, trustScore };
+        return { reviews: view.publicReview.array().parse(reviews), trustScore };
       }),
   }),
 
   messages: router({
-    getByDealId: protectedProcedure
-      .input(z.object({ dealId: z.number() }))
+    getByDealId: protectedProcedure.output(view.message.array())
+      .input(z.object({ dealId: recordId, before: recordId.optional(), after: recordId.optional() }).refine(v => !(v.before && v.after)))
       .query(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (deal.buyerId !== ctx.user.id && deal.sellerId !== ctx.user.id) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "FORBIDDEN",
             message: "Not a participant in this deal",
           });
         }
-        return await getMessagesByDealId(input.dealId);
+        return await getMessagesByDealId(input.dealId, input);
       }),
 
     send: protectedProcedure
-      .input(z.object({ dealId: z.number(), text: z.string().min(1).max(2000, "Message must be 2000 characters or fewer") }))
+      .input(z.object({ dealId: recordId, text: requiredText(2000) }))
       .mutation(async ({ ctx, input }) => {
         const deal = await getDealById(input.dealId);
         if (!deal)
-          throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
+          throw new PublicError({ code: "NOT_FOUND", message: "Deal not found" });
         if (deal.buyerId !== ctx.user.id && deal.sellerId !== ctx.user.id) {
-          throw new TRPCError({
+          throw new PublicError({
             code: "FORBIDDEN",
             message: "Not a participant in this deal",
           });
@@ -1160,15 +863,16 @@ export const appRouter = router({
 
   // Admin management
   admin: router({
+    queues,
     getStats: adminProcedure.query(async () => {
       return await getPlatformStats();
     }),
-    getAllUsers: adminProcedure
+    getAllUsers: adminProcedure.output(view.adminUser.array())
       .input(
         z
           .object({
-            limit: z.number().min(1).max(200).default(100),
-            offset: z.number().min(0).default(0),
+            limit: z.number().int().min(1).max(200).default(100),
+            offset: z.number().int().min(0).max(2147483647).default(0),
           })
           .optional()
       )
@@ -1176,41 +880,37 @@ export const appRouter = router({
         return await getAllUsersAdmin({ limit: input?.limit, offset: input?.offset });
       }),
     banUser: adminProcedure
-      .input(z.object({ userId: z.number(), isBanned: z.number() }))
+      .input(z.object({ userId: recordId, isBanned: z.union([z.literal(0), z.literal(1)]) }))
       .mutation(async ({ ctx, input }) => {
-        await updateUserBanStatus(input.userId, input.isBanned);
-        await logAdminAction({
-          adminId: ctx.user.id,
-          action: input.isBanned ? "BAN_USER" : "UNBAN_USER",
-          targetId: input.userId,
-          details: input.isBanned ? `Banned user ID ${input.userId}` : `Unbanned user ID ${input.userId}`,
-        });
+        await updateUserBanStatus(input.userId, input.isBanned, ctx.user.id);
         return { success: true };
       }),
     deleteItem: adminProcedure
-      .input(z.object({ itemId: z.number() }))
+      .input(z.object({ itemId: recordId }))
       .mutation(async ({ ctx, input }) => {
-        await deleteItem(input.itemId);
-        await logAdminAction({
-          adminId: ctx.user.id,
-          action: "DELETE_ITEM",
-          targetId: input.itemId,
-          details: `Deleted item ID ${input.itemId}`,
-        });
+        await removeListingAsAdmin(input.itemId, ctx.user.id);
+        return { success: true };
+      }),
+    frozenDeals: adminProcedure.query(({ctx}) => getFrozenDeals(ctx.user.id)),
+    resolveFrozenDeal: adminProcedure
+      .input(z.object({dealId:recordId,status:z.enum(["DISPUTED","NEEDS_ATTENTION"]),
+        decision:z.enum(["REOPEN","CANCEL"]), version:z.string().datetime(), reason:z.string().trim().min(1).max(500)}))
+      .mutation(async ({ctx,input}) => {
+        await manageDealAsAdmin(input.dealId, ctx.user.id, input);
         return { success: true };
       }),
     deleteDeal: adminProcedure
-      .input(z.object({ dealId: z.number() }))
+      .input(z.object({ dealId: recordId }))
       .mutation(async ({ ctx, input }) => {
-        await cancelDealAsAdmin(input.dealId, ctx.user.id);
+        await manageDealAsAdmin(input.dealId, ctx.user.id);
         return { success: true };
       }),
     getReports: adminProcedure
       .input(
         z
           .object({
-            limit: z.number().min(1).max(200).default(100),
-            offset: z.number().min(0).default(0),
+            limit: z.number().int().min(1).max(200).default(100),
+            offset: z.number().int().min(0).max(2147483647).default(0),
           })
           .optional()
       )
@@ -1220,18 +920,12 @@ export const appRouter = router({
     updateReportStatus: adminProcedure
       .input(
         z.object({
-          reportId: z.number(),
+          reportId: recordId,
           status: z.enum(["OPEN", "RESOLVED", "DISMISSED"]),
         })
       )
       .mutation(async ({ ctx, input }) => {
-        await updateItemReportStatus(input.reportId, input.status);
-        await logAdminAction({
-          adminId: ctx.user.id,
-          action: "UPDATE_REPORT_STATUS",
-          targetId: input.reportId,
-          details: `Updated report status to ${input.status}`,
-        });
+        await updateItemReportStatus(input.reportId, input.status, ctx.user.id);
         return { success: true };
       }),
     getAuditLogs: adminProcedure.query(async () => {
@@ -1243,22 +937,16 @@ export const appRouter = router({
     updateRejectionStatus: adminProcedure
       .input(
         z.object({
-          rejectionId: z.number(),
-          status: z.enum(["PENDING", "APPROVED", "DISMISSED"]),
+          rejectionId: recordId,
+          status: z.literal("DISMISSED"),
         })
       )
       .mutation(async ({ ctx, input }) => {
-        await updateItemRejectionStatus(input.rejectionId, input.status);
-        await logAdminAction({
-          adminId: ctx.user.id,
-          action: "UPDATE_REJECTION_STATUS",
-          targetId: input.rejectionId,
-          details: `Updated rejection status to ${input.status}`,
-        });
+        await dismissRejection(input.rejectionId, ctx.user.id);
         return { success: true };
       }),
     approveRejection: adminProcedure
-      .input(z.object({ rejectionId: z.number() }))
+      .input(z.object({ rejectionId: recordId }))
       .mutation(async ({ ctx, input }) => {
         const newItemId = await approveRejectionAndCreateItem(input.rejectionId, ctx.user.id);
         return { success: true, itemId: newItemId };
@@ -1267,13 +955,7 @@ export const appRouter = router({
       return await getAllDealEventsAdmin();
     }),
     recomputeTrustScores: adminProcedure.mutation(async ({ ctx }) => {
-      const count = await recomputeAllUserTrustScores();
-      await logAdminAction({
-        adminId: ctx.user.id,
-        action: "RECOMPUTE_TRUST_SCORES",
-        targetId: 0,
-        details: `Recomputed trust scores for ${count} users`,
-      });
+      const count = await recomputeAllUserTrustScores(ctx.user.id);
       return { success: true, count };
     }),
   }),

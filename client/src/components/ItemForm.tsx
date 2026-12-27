@@ -1,77 +1,33 @@
-import { isValidCurrencyFormat } from "@shared/currency";
+import { ReviewPhoto } from "@/components/ReviewPhoto";
+import { listingFields } from "@shared/validation";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { trpc } from "@/lib/trpc";
-import { supabase } from "@/lib/supabase";
+import { sessions } from "@/lib/sessionStore";
+import { uploadError } from "@/lib/uploadError";
 import {
   ArrowLeft,
   X,
   ImagePlus,
   Loader2,
-  BookOpen,
-  Laptop,
-  Sofa,
-  Shirt,
-  Trophy,
-  Package,
   ChevronRight,
   ChevronLeft,
 } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
 import { Link } from "wouter";
 
-const categoryMetadata = [
-  { name: "Books", icon: BookOpen, desc: "Textbooks, novels, notes" },
-  { name: "Electronics", icon: Laptop, desc: "Gadgets, accessories, chargers" },
-  { name: "Furniture", icon: Sofa, desc: "Chairs, study tables, lamps" },
-  { name: "Clothing", icon: Shirt, desc: "Lab coats, jerseys, casuals" },
-  { name: "Sports", icon: Trophy, desc: "Rackets, balls, gym gear" },
-  { name: "Other", icon: Package, desc: "Miscellaneous campus items" },
-];
+import { categoryMetadata, conditionMetadata } from "@/lib/listingMetadata";
 
-const conditionMetadata = [
-  { name: "New", desc: "Unused in original packaging" },
-  { name: "Like New", desc: "Excellent condition, barely used" },
-  { name: "Good", desc: "Fully functional, minor wear & tear" },
-  { name: "Fair", desc: "Visible wear, still works" },
-] as const;
-
-const BANNED_KEYWORDS = [
-  "maggi",
-  "noodle",
-  "noodles",
-  "kettle",
-  "harmful",
-  "substance",
-  "substances",
-  "weapon",
-  "drug",
-  "drugs",
-  "cigarette",
-  "alcohol",
-  "liquor",
-  "vape",
-  "gun",
-  "knife",
-];
-
-function containsBannedKeywords(text: string | undefined): boolean {
-  if (!text) return false;
-  const lowerText = text.toLowerCase();
-  return BANNED_KEYWORDS.some(keyword => {
-    const regex = new RegExp(`\\b${keyword}\\b`, "i");
-    return regex.test(lowerText);
-  });
-}
-
+// Moderation runs on submission so flagged proposals reach the review queue.
 export interface ItemFormData {
   title: string;
   description: string;
   amount: string;
   category: string;
-  condition?: "New" | "Like New" | "Good" | "Fair";
+  condition?: "New" | "Like New" | "Good" | "Fair" | "Poor";
   imageUrl?: string;
+  mediaId?: string;
 }
 
 interface ItemFormProps {
@@ -87,6 +43,7 @@ export default function ItemForm({
   onSubmit,
   isSubmitting = false,
 }: ItemFormProps) {
+  const scope = sessions.snapshot();
   const [step, setStep] = useState(1);
   const [data, setData] = useState<ItemFormData>(
     initialData ?? {
@@ -123,6 +80,7 @@ export default function ItemForm({
     return () => URL.revokeObjectURL(url);
   }, [file]);
   const image = file ? preview : data.imageUrl;
+  const Preview = !file && data.mediaId ? ReviewPhoto : "img";
 
   function update(changes: Partial<ItemFormData>) {
     setData(prev => ({ ...prev, ...changes }));
@@ -142,7 +100,7 @@ export default function ItemForm({
     ) {
       setErrors(prev => ({
         ...prev,
-        photo: "Choose a JPG, PNG, GIF or WebP file up to 5 MB.",
+        photo: "Choose a still JPG, PNG, GIF or WebP photo up to 5 MiB.",
       }));
       return;
     }
@@ -164,19 +122,13 @@ export default function ItemForm({
     if (busy) return;
     const issues: Record<string, string> = {};
     if (step === 1) {
-      if (!data.title.trim()) issues.title = "Enter the item name.";
-      else if (containsBannedKeywords(data.title))
-        issues.title =
-          "The title contains a restricted item. Check the campus rules.";
-      if (!isValidCurrencyFormat(data.amount))
+      if (!listingFields.shape.title.safeParse(data.title).success) issues.title = "Enter the item name.";
+      if (!listingFields.shape.amount.safeParse(data.amount).success)
         issues.amount =
           "Enter ₹0.01 to ₹9,99,99,999.99 with up to two decimal places.";
     }
     if (step === 2) {
       if (!data.description.trim()) issues.description = "Describe your item.";
-      else if (containsBannedKeywords(data.description))
-        issues.description =
-          "The description mentions a restricted item. Check the campus rules.";
     }
     const first = Object.keys(issues)[0];
     if (first) {
@@ -187,32 +139,31 @@ export default function ItemForm({
     if (step < 3) return changeStep(step + 1);
 
     let imageUrl = data.imageUrl;
+    let mediaId = data.mediaId;
     if (file) {
       setUploading(true);
       setErrors({});
       try {
-        const {
-          data: { session },
-        } = await supabase.auth.getSession();
+        if (!scope?.id) throw new Error("Sign in to upload");
         const body = new FormData();
         body.append("image", file);
-        const result = await fetch("/api/upload", {
+        const result = await scope.fetch("/api/upload", {
           method: "POST",
           body,
-          headers: session
-            ? { Authorization: `Bearer ${session.access_token}` }
-            : {},
         });
+        if (scope !== sessions.snapshot()) return;
+        if (!result.ok) {
+          setErrors({ upload: uploadError(result.status) });
+          return;
+        }
         const uploaded = await result.json();
-        if (!result.ok || !uploaded.imageUrl) throw new Error("Upload failed");
+        if (scope !== sessions.snapshot() || !uploaded.imageUrl || !uploaded.mediaId) throw new Error("Upload failed");
         imageUrl = uploaded.imageUrl;
-        update({ imageUrl });
+        mediaId = uploaded.mediaId;
+        update({ imageUrl, mediaId });
         setFile(undefined);
       } catch {
-        setErrors({
-          upload:
-            "Couldn’t upload the photo. Try again or go back to change it.",
-        });
+        setErrors({ upload: uploadError(0) });
         return;
       } finally {
         setUploading(false);
@@ -224,6 +175,7 @@ export default function ItemForm({
       amount: data.amount.trim(),
       description: data.description.trim(),
       imageUrl,
+      mediaId,
     });
   }
 
@@ -334,18 +286,6 @@ export default function ItemForm({
             <fieldset>
               <legend className={label}>Condition</legend>
               <div className="grid gap-2 sm:grid-cols-2">
-                {mode === "edit" && initialData?.condition === undefined && (
-                  <label className={option}>
-                    <input
-                      type="radio"
-                      className="size-4 shrink-0 accent-primary"
-                      name="condition"
-                      checked={data.condition === undefined}
-                      onChange={() => update({ condition: undefined })}
-                    />
-                    Poor (keep current condition)
-                  </label>
-                )}
                 {conditionMetadata.map(({ name, desc }) => (
                   <label key={name} className={option}>
                     <input
@@ -427,7 +367,7 @@ export default function ItemForm({
               />
               {image ? (
                 <div className="rounded-xl border bg-muted p-3">
-                  <img
+                  <Preview key={image}
                     className="mx-auto max-h-64 rounded-lg object-contain"
                     alt={data.title}
                     src={image}
@@ -445,7 +385,7 @@ export default function ItemForm({
                       variant="ghost"
                       onClick={() => {
                         setFile(undefined);
-                        update({ imageUrl: "" });
+                        update({ imageUrl: "", mediaId: undefined });
                         setErrors(prev => ({ ...prev, photo: "" }));
                       }}
                     >
@@ -475,7 +415,7 @@ export default function ItemForm({
                     Choose a photo or drop it here
                   </span>
                   <span className="text-muted-foreground">
-                    JPG, PNG, GIF or WebP up to 5 MB
+                    Still JPG, PNG, GIF or WebP up to 5 MiB
                   </span>
                 </button>
               )}
@@ -486,7 +426,7 @@ export default function ItemForm({
         {step === 3 && (
           <div className="space-y-3 [overflow-wrap:anywhere]">
             {image && (
-              <img
+              <Preview key={image}
                 className="max-h-72 w-full rounded-lg bg-muted object-contain"
                 alt={data.title}
                 src={image}

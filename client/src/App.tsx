@@ -1,17 +1,18 @@
-import { Toaster } from "@/components/ui/sonner";
-import { TooltipProvider } from "@/components/ui/tooltip";
+import { SessionNotifications } from "@/components/Notifications";
 import NotFound from "@/pages/NotFound";
 import { Route, Switch, useLocation } from "wouter";
 import ErrorBoundary from "./components/ErrorBoundary";
 import Navbar from "./components/Navbar";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import Home from "./pages/Home";
-import { MotionConfig } from "framer-motion";
 import { lazy, Suspense, useEffect, useRef } from "react";
 
 const Login = lazy(() => import("./pages/Login"));
 const Register = lazy(() => import("./pages/Register"));
-const Marketplace = lazy(() => import("./pages/Marketplace"));
+const loadMarketplace = () => import("./pages/Marketplace");
+const Marketplace = lazy(loadMarketplace);
+// Overlap route code with session verification, without initiating any data requests.
+if (window.location.pathname === "/marketplace") void loadMarketplace().catch(() => {});
 const ItemDetail = lazy(() => import("./pages/ItemDetail"));
 const CreatePost = lazy(() => import("./pages/CreatePost"));
 const EditPost = lazy(() => import("./pages/EditPost"));
@@ -78,9 +79,7 @@ import OfflineBanner from "./components/OfflineBanner";
 function App() {
   return (
     <ErrorBoundary>
-      <MotionConfig reducedMotion="user">
         <ThemeProvider defaultTheme="light" switchable>
-          <TooltipProvider>
             <a
               href="#main"
               className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:bg-card focus:p-3"
@@ -88,12 +87,11 @@ function App() {
               Skip to content
             </a>
             <OfflineBanner />
-            <Toaster position="bottom-right" />
-            <Navbar />
-            <Router />
-          </TooltipProvider>
+            <SessionNotifications>
+              <Navbar />
+              <Router />
+            </SessionNotifications>
         </ThemeProvider>
-      </MotionConfig>
     </ErrorBoundary>
   );
 }

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import React, { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Router } from "wouter";
+import ForgotPassword from "@/pages/ForgotPassword";
 import Home from "@/pages/Home";
 import { StarRating } from "@/components/ui/star-rating";
 import { OfflineBanner } from "@/components/OfflineBanner";
@@ -15,7 +16,7 @@ vi.mock("@/lib/supabase", () => ({ supabase: {} }));
 afterEach(() => vi.unstubAllGlobals());
 
 function renderPage(page: React.ReactElement) {
-  return renderToStaticMarkup(createElement(Router, { ssrPath: "/" }, page));
+  return renderToStaticMarkup(createElement(Router, { ssrPath: "/", children: page }));
 }
 
 describe("BorrowBox guest interface", () => {
@@ -34,17 +35,27 @@ describe("BorrowBox guest interface", () => {
     }
   });
 
-  it("provides labels and password manager hints on both forms", () => {
+  it("offers Google-only enrollment and accessible returning password login", () => {
     for (const register of [false, true]) {
       const html = renderPage(createElement(AccountAccess, { register }));
-      for (const id of register
-        ? ["name", "email", "password", "confirm"]
-        : ["email", "password"]) {
+      expect(html).toContain("Continue with Google");
+      if (register) {
+        expect(html).not.toContain("<input");
+        continue;
+      }
+      for (const id of ["email", "password"]) {
         expect(html).toContain('for="' + id + '"');
         expect(html).toContain('id="' + id + '"');
       }
-      expect(html).toContain(register ? "new-password" : "current-password");
+      expect(html).toContain("current-password");
     }
+  });
+
+  it("renders the recovery request with a labelled email field", () => {
+    const html = renderPage(createElement(ForgotPassword));
+    expect(html).toContain('for="email"');
+    expect(html).toContain('type="email"');
+    expect(html).toContain("Send reset link");
   });
 
   it("announces lost connectivity", () => {

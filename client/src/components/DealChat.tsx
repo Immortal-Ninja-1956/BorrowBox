@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useMemo } from "react";
 import { trpc } from "@/lib/trpc";
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -28,34 +28,131 @@ export function DealChat({
 
   const isTerminal = dealStatus === "PAID" || dealStatus === "CANCELLED";
 
-  // Poll for new messages with exponential backoff (5s -> 10s -> 30s), disable if terminal
+  const [history, setHistory] = useState<number[]>([]);
+  const before = history.at(-1);
+  const utils = trpc.useUtils();
   const {
     data: messages,
     isLoading,
     isError,
     refetch,
   } = trpc.messages.getByDealId.useQuery(
-    { dealId },
+    { dealId, before },
     {
-      refetchInterval: query => {
-        if (isTerminal) return false;
-        const updates = query.state?.dataUpdateCount ?? 0;
-        if (updates <= 5) return 5000;
-        if (updates <= 12) return 10000;
-        return 30000;
-      },
-      refetchIntervalInBackground: false,
+      staleTime: 0,
+      gcTime: 60000,
+      refetchOnMount: "always",
     }
   );
-
+  const [pollFailed, setPollFailed] = useState(false);
+  // Reuse the formatter and message elements while typing in the composer.
+  const clock = useMemo(
+    () =>
+      new Intl.DateTimeFormat(undefined, {
+        day: "numeric",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+      }),
+    []
+  );
+  const messageRows = useMemo(
+    () =>
+      messages?.map(msg => {
+        const mine = msg.senderId === user?.id;
+        return (
+          <div
+            key={msg.id}
+            className={`flex flex-col ${mine ? "items-end" : "items-start"}`}
+          >
+            <p
+              className={`max-w-[85%] whitespace-pre-wrap rounded-xl px-3 py-2 text-sm leading-relaxed [overflow-wrap:anywhere] ${mine ? "rounded-br-sm bg-primary text-primary-foreground" : "rounded-bl-sm border bg-card"}`}
+            >
+              <span className="sr-only">{mine ? "You" : otherPartyName}: </span>
+              {msg.text}
+            </p>
+            <time
+              className="mt-1 text-xs text-muted-foreground"
+              dateTime={new Date(msg.createdAt).toISOString()}
+            >
+              {clock.format(new Date(msg.createdAt))}
+            </time>
+          </div>
+        );
+      }),
+    [messages, user?.id, otherPartyName, clock]
+  );
+  const [retry, setRetry] = useState(0);
+  const updates = useRef(0);
   const input = useRef<HTMLTextAreaElement>(null);
   const followLatest = useRef(true);
-  const utils = trpc.useUtils();
+
+  // Keep one live window. A reader browsing older history can jump back
+  // without retaining every earlier page or letting polls move their place.
+  useEffect(() => {
+    if (before || !messages || isError) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const after = messages.at(-1)?.id;
+    async function poll() {
+      if (document.hidden) {
+        schedule();
+        return;
+      }
+      try {
+        const batch = await utils.messages.getByDealId.fetch(
+          { dealId, after },
+          {
+            staleTime: 0,
+            gcTime: 60000,
+          }
+        );
+        if (disposed) return;
+        setPollFailed(false);
+        updates.current++;
+        if (batch.length) {
+          utils.messages.getByDealId.setData(
+            { dealId, before: undefined },
+            old => {
+              if (old?.at(-1)?.id !== after) return old;
+              return [...(old ?? []), ...batch].slice(-100);
+            }
+          );
+        }
+        schedule();
+      } catch {
+        if (!disposed) setPollFailed(true);
+      }
+    }
+    function schedule() {
+      timer = setTimeout(
+        poll,
+        isTerminal
+          ? 30000
+          : updates.current < 5
+            ? 5000
+            : updates.current < 12
+              ? 10000
+              : 30000
+      );
+    }
+    if (retry && pollFailed) void poll();
+    else schedule();
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+    };
+  }, [messages, before, dealId, isTerminal, isError, retry, utils]);
+
   const sendMessage = trpc.messages.send.useMutation({
     onSuccess: (_, sent) => {
       setText(draft => (draft.trim() === sent.text ? "" : draft));
       followLatest.current = true;
-      void utils.messages.getByDealId.invalidate({ dealId });
+      setHistory([]);
+      void utils.messages.getByDealId.invalidate(
+        { dealId },
+        { refetchType: "active" }
+      );
     },
   });
 
@@ -83,6 +180,49 @@ export function DealChat({
         Review messages and arrange a pickup. Press Shift and Enter for a new
         line.
       </DialogDescription>
+      <div className="flex flex-wrap justify-center">
+        {messages && messages.length >= 50 && (
+          <Button
+            variant="link"
+            onClick={() => {
+              followLatest.current = false;
+              setHistory(stack => [...stack, messages[0].id]);
+            }}
+          >
+            Older messages
+          </Button>
+        )}
+        {history.length > 1 && (
+          <Button
+            variant="link"
+            onClick={() => setHistory(stack => stack.slice(0, -1))}
+          >
+            Newer messages
+          </Button>
+        )}
+        {before && (
+          <Button
+            variant="link"
+            onClick={() => {
+              followLatest.current = true;
+              setHistory([]);
+            }}
+          >
+            Latest messages
+          </Button>
+        )}
+        {((pollFailed && !before) || (isError && messages)) && (
+          <Button
+            variant="link"
+            onClick={() => {
+              if (isError) void refetch();
+              else setRetry(n => n + 1);
+            }}
+          >
+            Updates paused. Retry
+          </Button>
+        )}
+      </div>
       <div
         role="log"
         aria-label="Conversation"
@@ -112,38 +252,10 @@ export function DealChat({
               className="size-8 text-muted-foreground"
               aria-hidden="true"
             />
-            <p>No messages yet</p>
+            <p>{before ? "No earlier messages" : "No messages yet"}</p>
           </div>
         ) : (
-          messages.map(msg => {
-            const mine = msg.senderId === user?.id;
-            return (
-              <div
-                key={msg.id}
-                className={`flex flex-col ${mine ? "items-end" : "items-start"}`}
-              >
-                <p
-                  className={`max-w-[85%] whitespace-pre-wrap rounded-xl px-3 py-2 text-sm leading-relaxed [overflow-wrap:anywhere] ${mine ? "rounded-br-sm bg-primary text-primary-foreground" : "rounded-bl-sm border bg-card"}`}
-                >
-                  <span className="sr-only">
-                    {mine ? "You" : otherPartyName}:{" "}
-                  </span>
-                  {msg.text}
-                </p>
-                <time
-                  className="mt-1 text-xs text-muted-foreground"
-                  dateTime={new Date(msg.createdAt).toISOString()}
-                >
-                  {new Date(msg.createdAt).toLocaleString([], {
-                    day: "numeric",
-                    month: "short",
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
-                </time>
-              </div>
-            );
-          })
+          messageRows
         )}
       </div>
       <div className="space-y-2 border-t p-3">

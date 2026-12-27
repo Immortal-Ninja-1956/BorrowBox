@@ -19,6 +19,8 @@ export default defineConfig({
     emptyOutDir: true,
   },
   server: {
-    host: true,
+    fs: { deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/uploads/**"] },
+    host: "127.0.0.1",
+    allowedHosts: ["localhost"],
   },
 });

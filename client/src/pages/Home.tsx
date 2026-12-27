@@ -6,14 +6,7 @@ import { Link, Redirect } from "wouter";
 import { ArrowRight, MapPin, Plus } from "lucide-react";
 import { CategoryArt } from "@/components/CategoryArt";
 
-const categories = [
-  ["Books", "#efeaff"],
-  ["Electronics", "#ffe9db"],
-  ["Furniture", "#ddf4ec"],
-  ["Clothing", "#ffeadf"],
-  ["Sports", "#e2eeff"],
-  ["Other", "#fff2cd"],
-] as const;
+import { categoryTiles as categories } from "@/lib/categories";
 
 const steps = [
   [
@@ -22,7 +15,7 @@ const steps = [
   ],
   [
     "Agree on a pickup",
-    "Use chat or WhatsApp to settle the details and choose a public place on campus to meet.",
+    "Use chat to settle the details and choose a public place on campus to meet.",
   ],
   [
     "Check the item and pay",

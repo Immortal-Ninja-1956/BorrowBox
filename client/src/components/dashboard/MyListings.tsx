@@ -1,10 +1,10 @@
-import { useState } from "react";
+import { Pager, type Paging } from "../Pager";
 import { Button } from "@/components/ui/button";
 import { Edit2, Trash2 } from "lucide-react";
 import { useLocation } from "wouter";
-import { toast } from "sonner";
+import { useToast } from "@/components/Notifications";
 import { trpc } from "@/lib/trpc";
-import { getCategoryMeta } from "./Shared";
+import { getCategoryMeta } from "@/lib/listingMetadata";
 import {
   AlertDialog,
   AlertDialogTrigger,
@@ -18,20 +18,18 @@ import {
 } from "@/components/ui/alert-dialog";
 
 export default function MyListings({
+  info, change,
   sellerItems,
-  refetchItems,
 }: {
+  info: Paging; change: (page: number) => void;
   sellerItems: any[];
-  refetchItems: () => void;
 }) {
+  const toast = useToast();
   const [, setLocation] = useLocation();
-  const [page, setPage] = useState(1);
-  const itemsPerPage = 6;
 
   const deleteItemMutation = trpc.items.delete.useMutation({
     onSuccess: () => {
       toast.success("Item deleted.");
-      refetchItems();
     },
     onError: error => {
       toast.error("Failed to delete item: " + error.message);
@@ -54,12 +52,7 @@ export default function MyListings({
     );
   }
 
-  const paginatedItems = sellerItems.slice(
-    (page - 1) * itemsPerPage,
-    page * itemsPerPage
-  );
-  const totalPages = Math.ceil(sellerItems.length / itemsPerPage);
-
+  const paginatedItems = sellerItems;
   return (
     <div>
       <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
@@ -178,29 +171,7 @@ export default function MyListings({
           );
         })}
       </div>
-      {totalPages > 1 && (
-        <div className="flex flex-wrap justify-center gap-2 mt-8">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setPage(p => Math.max(1, p - 1))}
-            disabled={page === 1}
-          >
-            Previous
-          </Button>
-          <span className="flex items-center text-sm text-muted-foreground">
-            Page {page} of {totalPages}
-          </span>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setPage(p => Math.min(totalPages, p + 1))}
-            disabled={page === totalPages}
-          >
-            Next
-          </Button>
-        </div>
-      )}
+      <Pager label="MyListings" info={info} change={change} />
     </div>
   );
 }

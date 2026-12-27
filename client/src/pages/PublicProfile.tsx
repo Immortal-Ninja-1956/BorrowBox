@@ -1,36 +1,18 @@
+import { QueryFailure } from "@/components/QueryFailure";
 import { Link, useLocation, useParams } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
 import {
   ArrowLeft,
-  Loader2,
   User,
-  CheckCircle2,
   AlertCircle,
   ShieldCheck,
-  BookOpen,
-  Laptop,
-  Sofa,
-  Shirt,
-  Trophy,
   Package,
 } from "lucide-react";
 import { StarRating } from "@/components/ui/star-rating";
 import { format } from "date-fns";
 
-const categoryMetadata: Record<string, { icon: any }> = {
-  Books: { icon: BookOpen },
-  Electronics: { icon: Laptop },
-  Furniture: { icon: Sofa },
-  Clothing: { icon: Shirt },
-  Sports: { icon: Trophy },
-  Other: { icon: Package },
-};
-
-function getCategoryMeta(category?: string) {
-  const normalized = category || "Other";
-  return categoryMetadata[normalized] || categoryMetadata["Other"];
-}
+import { getCategoryMeta } from "@/lib/listingMetadata";
 
 function ItemCard({ item }: { item: any }) {
   const { icon: CategoryIcon } = getCategoryMeta(item.category);
@@ -103,7 +85,7 @@ export default function PublicProfile() {
   const userId = parseInt(id || "0", 10);
 
   const {
-    data: profile,
+    data: profile, refetch,
     isLoading,
     error,
   } = trpc.user.getPublicProfileById.useQuery(
@@ -148,7 +130,8 @@ export default function PublicProfile() {
     );
   }
 
-  if (error || !profile) {
+  if (error) return <QueryFailure error={error} subject="Profile" retry={refetch} />;
+  if (!profile) {
     return (
       <div className="min-h-[80vh] flex flex-col items-center justify-center bg-background text-center px-4">
         <AlertCircle className="w-16 h-16 text-destructive mb-4 opacity-80" />
@@ -225,13 +208,6 @@ export default function PublicProfile() {
                   <ShieldCheck className="w-3.5 h-3.5" />
                   Email {profile.isEmailVerified ? "Verified" : "Unverified"}
                 </div>
-                <div
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold ${profile.whatsappVerified ? "bg-emerald-500/10 text-emerald-600 border border-emerald-500/20" : "bg-muted text-muted-foreground"}`}
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  WhatsApp{" "}
-                  {profile.whatsappVerified ? "Verified" : "Unverified"}
-                </div>
               </div>
             </div>
 
@@ -240,6 +216,7 @@ export default function PublicProfile() {
               <p className="text-sm font-bold text-muted-foreground uppercase tracking-widest mb-3">
                 Trust Score
               </p>
+              {profile.trustScore.averageRating === null ? <p>Unrated</p> : <>
               <div className="flex items-center gap-2 mb-2">
                 <span className="text-5xl font-bold text-foreground tracking-tighter">
                   {profile.trustScore.averageRating}
@@ -253,7 +230,7 @@ export default function PublicProfile() {
                 disabled
                 size={20}
                 className="mb-2"
-              />
+              /></>}
               <p className="text-xs font-medium text-muted-foreground bg-muted px-3 py-1 rounded-full">
                 {profile.trustScore.totalReviews} Reviews •{" "}
                 {profile.completedDealsCount} Deals

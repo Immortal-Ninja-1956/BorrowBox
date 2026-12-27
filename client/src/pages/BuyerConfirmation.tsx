@@ -1,8 +1,9 @@
+import { QueryFailure } from "@/components/QueryFailure";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { useLocation, useParams } from "wouter";
 import { trpc } from "@/lib/trpc";
-import { canCompleteDeal, isDealFrozen } from "@shared/dealLifecycle";
+import { canCompleteDeal, canRaiseDispute, isDealFrozen, pinRecovery } from "@shared/dealLifecycle";
 import {
   ArrowLeft,
   Loader2,
@@ -12,7 +13,7 @@ import {
   Eye,
 } from "lucide-react";
 import { useState } from "react";
-import { toast } from "sonner";
+import { useToast } from "@/components/Notifications";
 import { QRCodeSVG as QRCode } from "qrcode.react";
 import {
   AlertDialog,
@@ -32,6 +33,7 @@ import DealTimeline from "@/components/dashboard/DealTimeline";
 
 // Local to this deal and PIN generation. Never prefetch or cache the plaintext.
 function PinReveal({ dealId }: { dealId: number }) {
+  const toast = useToast();
   const { client } = trpc.useUtils();
   const [pin, setPin] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -84,22 +86,25 @@ function PinReveal({ dealId }: { dealId: number }) {
 }
 
 export default function BuyerConfirmation() {
+  const toast = useToast();
   const { isAuthenticated, user, loading: authLoading } = useAuth();
   const [, setLocation] = useLocation();
   const { dealId } = useParams<{ dealId: string }>();
-  const dealIdNum = parseInt(dealId || "0");
+  const dealIdNum = Number(dealId || "0");
 
   const [utr, setUtr] = useState("");
 
   const {
-    data: deal,
+    data: deal, error,
     isLoading,
     refetch: refetchDeal,
   } = trpc.deals.getById.useQuery(
     { id: dealIdNum },
     {
+      enabled: isAuthenticated && dealIdNum > 0,
       staleTime: 0,
       refetchInterval: query => {
+        if (query.state.error) return false;
         const currentDeal = query.state?.data;
         if (currentDeal && ["PAID", "CANCELLED"].includes(currentDeal.status)) {
           return false;
@@ -119,13 +124,12 @@ export default function BuyerConfirmation() {
     deal
       ? `Deal #${deal.id} - ${deal.item?.title || "Confirmation"}`
       : "Delivery confirmation",
-    "Confirm item delivery, access the secure UPI QR code, and complete your purchase handshake."
+    "Confirm item delivery, check available payment details, and complete your purchase handshake."
   );
 
   const confirmDeliveryMutation = trpc.deals.confirmDelivery.useMutation({
     onSuccess: () => {
       toast.success("Delivery confirmed!");
-      refetchDeal();
     },
     onError: error => {
       toast.error("Failed to confirm delivery: " + error.message);
@@ -134,8 +138,7 @@ export default function BuyerConfirmation() {
 
   const raiseDisputeMutation = trpc.deals.raiseDispute.useMutation({
     onSuccess: async () => {
-      toast.success("Dispute raised. The PIN has been regenerated.");
-      await refetchDeal();
+      toast.success("Deal frozen for independent review. The previous PIN is invalid.");
     },
     onError: error => {
       toast.error("Failed to raise dispute: " + error.message);
@@ -145,7 +148,6 @@ export default function BuyerConfirmation() {
   const submitUtrMutation = trpc.deals.submitUtr.useMutation({
     onSuccess: () => {
       toast.success("UTR submitted successfully. Thank you!");
-      refetchDeal();
     },
     onError: error => {
       toast.error("Failed to submit UTR: " + error.message);
@@ -176,6 +178,10 @@ export default function BuyerConfirmation() {
     );
   }
 
+  if (!isAuthenticated) return <div className="container py-12">
+    <p>Sign in to view this deal.</p><Button onClick={() => setLocation("/login")}>Sign in</Button>
+  </div>;
+  if (error) return <QueryFailure error={error} subject="Deal" retry={refetchDeal} />;
   if (!deal) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background">
@@ -213,6 +219,7 @@ export default function BuyerConfirmation() {
   const isPaid = deal.status === "PAID";
   const isDisputed = deal.status === "DISPUTED";
   const needsAttention = deal.status === "NEEDS_ATTENTION";
+  const eligible = canRaiseDispute(deal.status, deal.disputeCount);
 
   return (
     <div className="min-h-screen bg-background">
@@ -232,7 +239,7 @@ export default function BuyerConfirmation() {
               Delivery confirmation
             </h1>
           </div>
-          {!isPaid && !isDisputed && deal.status !== "CANCELLED" && (
+          {eligible && (
             <AlertDialog>
               <AlertDialogTrigger asChild>
                 <Button
@@ -271,6 +278,8 @@ export default function BuyerConfirmation() {
       {/* Content */}
       <div className="container max-w-2xl py-8 [overflow-wrap:anywhere]">
         <DealTimeline
+          key={deal.status}
+          createdAt={deal.createdAt}
           dealId={deal.id}
           currentStatus={deal.status}
           isBuyer={true}
@@ -300,7 +309,7 @@ export default function BuyerConfirmation() {
                 Needs Attention
               </h3>
               <p className="text-orange-800 text-sm">
-                Payment and PIN access are paused. Contact the seller or raise a dispute.
+                Payment and PIN access are paused pending independent review.
               </p>
             </div>
           </div>
@@ -346,7 +355,7 @@ export default function BuyerConfirmation() {
                 }`}
               >
                 {isPaid
-                  ? "Delivered & Paid"
+                  ? "Completed"
                   : deal.status === "CONFIRMED"
                     ? "Payment Ready"
                     : deal.status === "DELIVERED"
@@ -376,13 +385,12 @@ export default function BuyerConfirmation() {
               <div className="flex items-center gap-3 mb-4">
                 <BadgeCheck className="w-10 h-10 text-green-600" />
                 <h3 className="text-xl font-bold text-green-900">
-                  Deal Complete — Delivered & Paid!
+                  Deal complete
                 </h3>
               </div>
               <p className="text-green-800">
-                This deal has been successfully completed. The item has been
-                delivered and payment has been made. Thank you for using
-                BorrowBox!
+                BorrowBox recorded this deal as complete. We do not transfer funds
+                or verify settlement. Check your bank or payment app.
               </p>
             </div>
 
@@ -436,7 +444,7 @@ export default function BuyerConfirmation() {
           </div>
         ) : isDealFrozen(deal.status) || raiseDisputeMutation.isPending ? (
           <div className="space-y-6">
-            <p>Once the seller marks the item delivered again, confirm receipt to resume payment.</p>
+            <p>An independent administrator must reopen this deal. Confirm receipt again after a new handover.</p>
             {/* Dispute UTR Submission */}
             {isDisputed && !deal.utr && (
               <div className="bg-red-50 border border-red-200 rounded-xl p-4 sm:p-6 mt-4">
@@ -574,12 +582,17 @@ export default function BuyerConfirmation() {
                   <h4 className="font-bold text-foreground mb-3">
                     Complete the deal
                   </h4>
-                  <p className="text-sm text-muted-foreground mb-6 max-w-md mx-auto">
-                    Share this PIN with the seller{" "}
-                    <strong>only after you have the item and have paid.</strong>
-                  </p>
-
-                  <PinReveal key={`${deal.id}-${deal.disputeCount}`} dealId={deal.id} />
+                  {deal.pinLockedAt ? (
+                    <p role="status">Seller PIN entry is locked. {pinRecovery(eligible)}</p>
+                  ) : (
+                    <>
+                      <p className="text-sm text-muted-foreground mb-6 max-w-md mx-auto">
+                        Share this PIN with the seller{" "}
+                        <strong>only after you have the item and have paid.</strong>
+                      </p>
+                      <PinReveal key={`${deal.id}-${deal.disputeCount}`} dealId={deal.id} />
+                    </>
+                  )}
                 </div>
               </div>
             </div>

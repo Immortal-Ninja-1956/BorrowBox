@@ -14,7 +14,7 @@ flowchart LR
     App --> API["tRPC procedures"]
     App --> Upload["Multer"]
     Upload --> Media["Cloudinary or local uploads"]
-    API -->|Photo checks| Vision["Google Cloud Vision"]
+    Upload -->|Photo checks| Vision["Google Cloud Vision"]
     API --> Data["Drizzle ORM"]
     App --> Cleanup["Scheduled deal cleanup"]
     Cleanup --> Data
@@ -29,7 +29,7 @@ flowchart LR
 
 ## Client structure
 
-[main.tsx](client/src/main.tsx) creates the TanStack Query client and tRPC batch link. Both ends use SuperJSON. [App.tsx](client/src/App.tsx) owns the route switch, lazy page imports, theme, skip link, route focus, and reduced-motion configuration. [Navbar.tsx](client/src/components/Navbar.tsx) provides desktop and mobile navigation.
+[main.tsx](client/src/main.tsx) creates the TanStack Query client and tRPC batch link. Both ends use SuperJSON and support up to 20 calls per batch. [Operation limits](docs/CAMPUS_VERIFICATION.md) apply separately to each call after authorization. [App.tsx](client/src/App.tsx) owns the route switch, lazy page imports, theme, skip link, route focus, and reduced-motion configuration. [Navbar.tsx](client/src/components/Navbar.tsx) provides desktop and mobile navigation.
 
 | Routes | Responsibility |
 | --- | --- |
@@ -42,10 +42,11 @@ flowchart LR
 
 ## Authentication and permissions
 
-1. [The browser client](client/src/lib/supabase.ts) persists the Supabase session in local storage. The tRPC fetch wrapper reads the session, adds its access token as a bearer token when available, and includes same-origin credentials.
-2. [Request authentication](server/_core/auth.ts) checks the authorization header first and then the `sb-access-token` cookie. The server checks token revocation, asks Supabase for the user, enforces the `@vitstudent.ac.in` suffix, and checks the local account and ban status.
-3. [Context creation](server/_core/context.ts) supplies the request, response, and user to tRPC. [Procedure middleware](server/_core/trpc.ts) distinguishes public, signed-in, and admin operations. Individual procedures check ownership or deal participation.
-4. [useAuth](client/src/_core/hooks/useAuth.ts) waits for a session before querying `auth.me`. The `auth` router also exposes `syncSession` and `clearSession` for the server cookie and logout flow.
+1. [The browser client](client/src/lib/supabase.ts) persists the Supabase session in local storage. The [session store](client/src/lib/sessionStore.ts) binds API requests to the active identity. Ordinary browser requests use its bearer token and omit cookies. Switching accounts replaces both providers and clears cached queries, mutations and private component state.
+2. [Request authentication](server/_core/auth.ts) accepts only bearer credentials. Supabase verifies the token. Its subject, session ID and expiry must be present and valid. A non-anonymous user must have a confirmed institutional email. [Account resolution](server/accounts.ts) checks the immutable UUID, legacy and session revocation records, ban and deletion state. Verified address changes keep the original local ID, subject to collision and reservation checks.
+3. [Context creation](server/_core/context.ts) supplies the request, response, and user to tRPC. [Procedure middleware](server/_core/trpc.ts) distinguishes public, signed-in, and admin operations. Individual procedures check ownership or deal participation. [Response schemas](server/responses.ts) project session, profile and transaction data for each view. Unexpected errors carry a request ID for matching sanitized server logs.
+4. The [authorization gate](client/src/components/AuthorizationGate.tsx) waits for `auth.me` in the current query client before mounting signed-in routes. [Session lifecycle](client/src/lib/sessionLifecycle.ts) discards account data on logout and calls `auth.clearSession` with the departing bearer. Standalone logout authenticates the provider session without provisioning or requiring marketplace access. The server retains a hash of the session ID across token rotations. The browser requests provider sign-out for that session and warns on incomplete cleanup.
+5. Profile deletion requires explicit confirmation. A transaction locks the user against new obligations, retires unsold inventory, clears personal profile fields and permanently denies the subject. See [account lifecycle](docs/ACCOUNT_LIFECYCLE.md) for retained records, reconciliation and recovery.
 
 The VIT Chennai label describes the intended community. Access checks use the student email domain. The listing query has no separate campus or distance filter.
 
@@ -92,11 +93,11 @@ The schema declares a GIN index for full-text search plus indexes for status, ca
 
 ## Listing publication and moderation
 
-1. [The upload route](server/upload.ts) authenticates the request and receives a single multipart field named `image`. It checks request size, extension, MIME type, and file signature. [Storage](server/storage.ts) returns a Cloudinary URL when configured. Otherwise the upload route writes to `uploads/` and returns a relative URL.
-2. The client sends the optional image URL with the listing fields. [The items router](server/routers.ts) runs [text moderation](server/moderation.ts) and checks supplied photos through [Vision](server/vision.ts). A successful upload only establishes that storage succeeded.
-3. The photo checker hashes the image bytes and checks an in-memory cache followed by `image_vision_cache` before calling Google Cloud Vision. Rejected submissions can enter `item_rejections` for admin review. Reports against published items use `item_reports`.
-4. On creation, a seller without WhatsApp verification can have one non-deleted listing. The OTP procedure stores a hash and ten-minute expiry. Development prints a simulated message. The production branch logs an event but does not send a WhatsApp message.
-5. Price suggestions use the median of historical matches. The query starts with title and category, then tries title alone and finally category alone. The seller chooses whether to use the suggestion.
+1. [The upload route](server/upload.ts) authenticates and bounds a single multipart photo. Sharp verifies the still image, applies orientation, removes metadata and produces WebP. [Vision](server/vision.ts) checks those bytes using the hash caches and Google Cloud Vision. If moderation is unavailable, the upload stops.
+2. [The registry](server/media.ts) records the owner, generated storage key and decision. [Storage](server/storage.ts) writes the normalized photo locally or to Cloudinary. The browser uses the returned ID for attachment. The API also recognizes the exact registered URL for older clients. Legacy references can remain on the same listing.
+3. The listing procedure checks ownership and text moderation. Listing and review writes lock the media record before attachment. Pending reviews retain rejected photos. An edit records its listing ID and revision. A pending approval must still match the seller, listing and revision. The text override is cleared on text changes. See [delivery and retention](docs/INTEGRITY_UPGRADE.md). The cleanup job checks references under lock before claiming unused files and retries failed removals. Reports against published items use `item_reports`.
+4. Confirmed campus accounts can submit five listing attempts per hour. The [WhatsApp challenge service](server/whatsapp.ts) has no delivery provider. Both legacy verification routes refuse requests. Profile and listing flows require no phone number, and seller contact stays in deal chat.
+5. Price suggestions use the exact median of matched `PAID` snapshots. Only these deals count as completed. Unrated profiles have a null score. The query starts with title and category, then tries title alone and finally category alone. The seller chooses whether to use the suggestion.
 
 ## Deal lifecycle
 
@@ -109,7 +110,7 @@ sequenceDiagram
     participant Seller
     Buyer->>API: Express interest in an open item
     API-->>Buyer: OPEN deal with a snapshot of the price
-    Buyer->>Seller: Arrange pickup through chat or WhatsApp
+    Buyer->>Seller: Arrange pickup through deal chat
     Seller->>API: Mark meetup arranged (Shipped)
     Seller->>API: Mark item handed over (DELIVERED)
     Buyer->>API: Confirm receipt (CONFIRMED)
@@ -121,11 +122,13 @@ sequenceDiagram
 
 - **Reservation.** Moving a deal to `Shipped` or `DELIVERED` updates the item and cancels competing open deals. `Shipped` is the stored label for a campus meetup. `Contacted` also exists in the schema.
 - **Confirmation.** `deals.confirmDelivery` requires the buyer and a `DELIVERED` deal. The buyer confirmation page polls with increasing intervals and stops on `PAID` or `CANCELLED`. The UPI QR uses the seller’s payment details, the deal amount, and a transaction note tag.
-- **Completion.** After the buyer confirms receipt, the buyer can explicitly reveal the [deal PIN](server/pin.ts). The first successful reveal records the view. Both seller-side `deals.confirmWithPin` and buyer-side `deals.markPaid` require a confirmed receipt on a delivered listing. Both use `completeDealAtomically`. Neither path queries a bank for settlement.
-- **Suspended payments.** `DISPUTED` and `NEEDS_ATTENTION` pause PIN access and both completion paths. After resolving the issue, the seller marks delivery again and the buyer confirms receipt again. The previous receipt cannot authorize payment.
-- **Disputes.** Three failed PIN attempts lock that deal’s PIN. Either participant can raise a dispute on a nonterminal deal. The procedure sets `DISPUTED`, replaces the PIN, and resets the attempt counter and lock. A buyer can submit a 12-digit UTR for a `PAID` or `DISPUTED` deal.
+- **Completion.** After the buyer confirms receipt, the buyer can explicitly reveal the [deal PIN](server/pin.ts). The first successful reveal records the view. Both seller-side `deals.confirmWithPin` and buyer-side `deals.markPaid` require a confirmed receipt on a delivered listing. Both use the same locked sale transition in `finishSale`. Neither path queries a bank for settlement.
+- **Suspended payments.** `DISPUTED` and `NEEDS_ATTENTION` pause PIN access and both completion paths. Only an administrator outside the deal may cancel or reopen it after reviewing the current evidence status and supplying an audit reason. Reopening rotates the PIN and clears the old receipt and QR. The seller marks delivery again and the buyer confirms receipt again. The previous receipt cannot authorize payment.
+- **Disputes.** Three failed PIN attempts lock that deal’s PIN. Either participant can raise a dispute on a nonterminal deal. A single transaction sets `DISPUTED`, records the event and dispute count, replaces the PIN, and resets the view, attempt count and deal lock. The three-dispute maximum still applies. A buyer can submit one 12-digit UTR for a `PAID` or `DISPUTED` deal. It remains immutable across recovery. The administrator queue displays only the submission timestamp.
 - **History and reviews.** The transition helper writes `deal_events` when the status changes. Participant cancellation, administrator cancellation and expiry reopen eligible inventory when no reservation, freeze or sale remains. Sold and deleted listings stay unavailable. Completed deals support reviews. Stored trust scores can be recomputed by an administrator.
-- **Expiry.** Every 15 minutes the server attempts a PostgreSQL advisory lock before running cleanup. It checks `OPEN` deals older than 72 hours by creation time and `Contacted` or `Shipped` deals older than seven days by update time. A viewed PIN, attempted PIN, or recorded UTR sends an eligible deal to `NEEDS_ATTENTION`. Otherwise cleanup cancels it.
+- **PIN limits.** Five calls per seller per hour include successes and failures. Monitor `pin.quota` (429) for rejected calls. The fifteen-failure seller guard remains a backstop for accumulated state and is normally unreachable through this stricter quota. PIN verification locks the actor, listing and deal in order. A wrong guess commits both counters together. Only a successful seller PIN completion clears the seller failure counter. After three disputes, a new PIN lock requires manual support review. No extra dispute or automatic reset is granted.
+- **Upgrade checks.** Pause writes and review unresolved historical disputes and their events before resuming handoffs. The old flow could persist a dispute without replacing its PIN. Missing PIN fields, retained view or lock timestamps and nonzero attempts are warning signs. Even clean counters cannot prove replacement. Keep uncertain deals frozen for authorized reconciliation. Never complete them or reset counts automatically.
+- **Expiry.** Every 15 minutes the server attempts a transaction-scoped PostgreSQL advisory lock on the cleanup connection. It checks `OPEN` deals older than 72 hours since creation or administrator reopening and `Contacted` or `Shipped` deals older than seven days by update time. A viewed PIN, attempted PIN, or recorded UTR sends an eligible deal to `NEEDS_ATTENTION`. Otherwise cleanup cancels it.
 
 ## Data and API reference
 
@@ -133,8 +136,9 @@ sequenceDiagram
 
 | Area | Tables | Representative procedures |
 | --- | --- | --- |
-| Accounts and sessions | `users`, `revoked_tokens` | `auth.me`, `auth.clearSession`, `user.getProfile`, `user.updateProfile` |
-| Listings | `items`, `image_vision_cache` | `items.getAll`, `items.getById`, `items.getPriceSuggestion`, `items.create`, `items.update`, `items.delete` |
+| Request limits | `operation_limits` | Per-operation PostgreSQL counters and expiry cleanup. Transport and failed bearer guards are per process. |
+| Accounts and sessions | `users`, `revoked_tokens`, `revoked_sessions` | `auth.me`, `auth.clearSession`, `user.getProfile`, `user.updateProfile`, `user.deleteAccount` |
+| Listings | `items`, `media_assets`, `image_vision_cache` | `items.getAll`, `items.getById`, `items.getPriceSuggestion`, `items.create`, `items.update`, `items.delete` |
 | Exchanges | `deals`, `deal_events`, `user_pin_failures` | `deals.create`, `deals.updateStatus`, `deals.getEvents`, `deals.confirmDelivery`, `deals.raiseDispute` |
 | Chat and reputation | `messages`, `reviews` | `messages.getByDealId`, `messages.send`, `reviews.create`, `reviews.getByUser` |
 | Moderation | `item_reports`, `item_rejections`, `admin_actions` | `items.report`, `admin.getReports`, `admin.getRejections`, `admin.approveRejection`, `admin.getAuditLogs` |

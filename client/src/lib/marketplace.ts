@@ -1,12 +1,7 @@
-export const categories = [
-  "Books",
-  "Electronics",
-  "Furniture",
-  "Clothing",
-  "Sports",
-  "Other",
-];
-export const conditions = ["New", "Like New", "Good", "Fair", "Poor"] as const;
+import { categoryTiles } from "./categories";
+export const categories = categoryTiles.map(([name]) => name);
+import { conditions } from "@shared/conditions";
+export { conditions };
 export const sorts = {
   newest: "Newest first",
   oldest: "Oldest first",

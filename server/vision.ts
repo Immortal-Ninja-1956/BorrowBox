@@ -1,6 +1,8 @@
+import { boundedProvider } from "./_core/deadline";
+const inspect = boundedProvider(8, 12000);
+import { visionPolicy as policy, verdictLifetime as ttl } from "./media";
+import { logFailure } from "./_core/errors";
 import vision from "@google-cloud/vision";
-import path from "path";
-import fs from "fs";
 import crypto from "crypto";
 import { getVisionCacheByHash, saveVisionCacheByHash } from "./db";
 
@@ -22,17 +24,24 @@ if (hasCredentials) {
     });
     console.log("[Vision API] Initialized successfully.");
   } catch (error) {
-    console.error("[Vision API] Failed to initialize ImageAnnotatorClient:", error);
+    logFailure("Vision API");
   }
 } else {
   console.warn("[Vision API] Credentials missing. Image uploads will be BLOCKED until GOOGLE_* env vars are configured.");
 }
 
 // In-memory hash cache for ultra-fast deduplication
-const visionMemoryCache = new Map<string, VisionSafetyResult>();
+const visionMemoryCache = new Map<string, { value: VisionSafetyResult; expires: number }>();
+const checking = new Map<string, Promise<VisionSafetyResult>>();
+function remember(key: string, value: VisionSafetyResult, checkedAt = Date.now()) {
+  if (visionMemoryCache.size >= 256) visionMemoryCache.delete(visionMemoryCache.keys().next().value!);
+  visionMemoryCache.set(key, { value, expires: Math.min(checkedAt + ttl, Date.now() + 15 * 60 * 1000) });
+}
 
 export interface VisionSafetyResult {
   safe: boolean;
+  checkedAt?: Date;
+  unavailable?: boolean;
   reason?: string;
   confidenceScores?: {
     labels?: Array<{ description: string; score: number }>;
@@ -115,56 +124,52 @@ const TOP_INSTANT_REJECT = [
 
 // ── MAIN EXPORT ───────────────────────────────────────────────────────────────
 export async function checkImageSafety(
-  imageUrl: string | undefined
+  imageBuffer: Buffer
 ): Promise<VisionSafetyResult> {
-  if (!imageUrl) return { safe: true };
+  if (!Buffer.isBuffer(imageBuffer) || !imageBuffer.length || imageBuffer.length > 5 * 1024 * 1024) {
+    return { safe: false, unavailable: true };
+  }
 
   if (!client) {
     console.error("[Vision API] BLOCKED: Client not initialized — refusing upload. Check GOOGLE_* env vars.");
-    return { safe: false, reason: "Our photo checker is taking a quick break. Give it a minute and try uploading again!" };
+    return { safe: false, unavailable: true, reason: "Our photo checker is taking a quick break. Give it a minute and try uploading again!" };
   }
 
+  const imageHash = crypto.createHash("sha256").update(policy).update(imageBuffer).digest("hex");
+  const cached = visionMemoryCache.get(imageHash);
+  if (cached && cached.expires > Date.now()) return cached.value;
+  visionMemoryCache.delete(imageHash);
+  const pending = checking.get(imageHash);
+  if (pending) return pending;
+  if (checking.size >= 8) return {safe:false,unavailable:true};
+  const work = inspectImage(imageBuffer, imageHash).finally(() => checking.delete(imageHash));
+  checking.set(imageHash, work);
+  return work;
+}
+
+async function inspectImage(imageBuffer: Buffer, imageHash: string): Promise<VisionSafetyResult> {
   try {
-    let imageBuffer: Buffer;
-    if (imageUrl.startsWith("http://") || imageUrl.startsWith("https://")) {
-      const res = await fetch(imageUrl);
-      if (!res.ok) throw new Error(`Failed to download image: ${res.statusText}`);
-      imageBuffer = Buffer.from(await res.arrayBuffer());
-    } else {
-      const localPath = path.join(process.cwd(), imageUrl.startsWith("/") ? imageUrl.slice(1) : imageUrl);
-      if (!fs.existsSync(localPath)) return { safe: false, reason: "Hmm, we couldn't find that image on our server. Try uploading it again." };
-      imageBuffer = await fs.promises.readFile(localPath);
-    }
-
-    // ── HASH DEDUPLICATION CACHE CHECK ───────────────────────────────────────
-    const imageHash = crypto.createHash("sha256").update(imageBuffer).digest("hex");
-
-    // 1. Check in-memory map cache
-    if (visionMemoryCache.has(imageHash)) {
-      console.log(`[Vision API] Cache HIT (in-memory) for image hash ${imageHash.slice(0, 10)}... (saved GCV API call)`);
-      return visionMemoryCache.get(imageHash)!;
-    }
-
     // 2. Check persistent DB cache
     try {
       const dbCached = await getVisionCacheByHash(imageHash);
-      if (dbCached) {
-        console.log(`[Vision API] Cache HIT (database) for image hash ${imageHash.slice(0, 10)}... (saved GCV API call)`);
+      if (dbCached && dbCached.createdAt.getTime() > Date.now() - ttl) {
+
         const result: VisionSafetyResult = {
           safe: dbCached.safe === 1,
+          checkedAt: dbCached.createdAt,
           reason: dbCached.reason || undefined,
           confidenceScores: dbCached.confidenceScores ? JSON.parse(dbCached.confidenceScores) : undefined,
         };
-        visionMemoryCache.set(imageHash, result);
+        remember(imageHash, result, dbCached.createdAt.getTime());
         return result;
       }
     } catch (err) {
-      console.warn("[Vision API] Failed to check database vision cache:", err);
+      logFailure("Vision API");
     }
 
     // ── GCV API EXECUTION (Cache MISS) ───────────────────────────────────────
-    console.log(`[Vision API] Cache MISS for image hash ${imageHash.slice(0, 10)}... Invoking GCV API.`);
-    const [result] = await client.annotateImage({
+
+    const [result] = await inspect<any[]>(() => client.annotateImage({
       image: { content: imageBuffer },
       features: [
         { type: "SAFE_SEARCH_DETECTION" },
@@ -173,7 +178,8 @@ export async function checkImageSafety(
         { type: "TEXT_DETECTION" },
         { type: "FACE_DETECTION", maxResults: 1 },
       ],
-    });
+    }, { timeout: 10000, retry: null }));
+    if (result.error || !result.safeSearchAnnotation) throw new Error("Incomplete moderation");
 
     const labels = (result.labelAnnotations ?? []).map((l: any) => ({
       description: (l.description ?? "").toLowerCase(),
@@ -190,13 +196,14 @@ export async function checkImageSafety(
     const helperCacheAndReturn = async (verdict: { safe: boolean; reason?: string }) => {
       const fullResult: VisionSafetyResult = {
         ...verdict,
+        checkedAt: new Date(),
         confidenceScores,
       };
 
       // Store in memory
-      visionMemoryCache.set(imageHash, fullResult);
+      remember(imageHash, fullResult);
 
-      // Store in DB asynchronously
+      // Bound the database cache in the same commit as the write.
       try {
         await saveVisionCacheByHash({
           imageHash,
@@ -205,7 +212,7 @@ export async function checkImageSafety(
           confidenceScores: JSON.stringify(confidenceScores),
         });
       } catch (err) {
-        console.warn("[Vision API] Failed to save DB vision cache:", err);
+        logFailure("Vision API");
       }
 
       return fullResult;
@@ -231,7 +238,6 @@ export async function checkImageSafety(
     // ── CHECK 2: Face Detection ──────────────────────────────────────────────
     const faces = result.faceAnnotations;
     if (faces && faces.length > 0) {
-      console.log(`[Vision API] Blocked: ${faces.length} face(s) detected.`);
       return await helperCacheAndReturn({
         safe: false,
         reason: "Your photo appears to have a person in it. Listing photos should show the item only — no faces please!",
@@ -264,28 +270,22 @@ export async function checkImageSafety(
     if (textAnnotations && textAnnotations.length > 0) {
       const extractedText = (textAnnotations[0].description ?? "").toLowerCase();
       const bannedWords = ["drug", "cocaine", "heroin", "cannabis", "weed", "meth", "weapon", "gun", "pistol", "rifle", "explosive"];
-      if (bannedWords.some(w => extractedText.includes(w))) {
+      if (bannedWords.some(w => new RegExp(`\\b${w}(?:s|es)?\\b`, "i").test(extractedText)) ||
+          /methamphetamine|handgun|shotgun|gunpowder/i.test(extractedText)) {
         return await helperCacheAndReturn({ safe: false, reason: "Your photo contains text mentioning something not allowed on campus. Please use a clean item photo with no banned words." });
       }
       const wordCount = extractedText.split(/\s+/).filter(Boolean).length;
       if (wordCount > 25) {
-        console.log(`[Vision API] Blocked: text-heavy image (${wordCount} words) — likely meme/screenshot.`);
         return await helperCacheAndReturn({ safe: false, reason: "That looks like a screenshot or document, not an item photo. Please take an actual photo of what you're listing." });
       }
     }
 
     // ── CHECK 5: Label analysis ──────────────────────────────────────────────
-    if (labels.length > 0) {
-      console.log(`[Vision API] Labels for image: ${labels.map((l: any) => `"${l.description}" (${(l.score ?? 0).toFixed(2)})`).join(', ')}`);
-    } else {
-      console.log(`[Vision API] No labels detected for image.`);
-    }
 
     // 5a. Top-label instant reject
     if (labels.length > 0) {
       const top = labels[0];
       if (top.score > 0.85 && TOP_INSTANT_REJECT.some(kw => top.description === kw)) {
-        console.log(`[Vision API] Blocked: top label "${top.description}" (${top.score})`);
         return await helperCacheAndReturn({
           safe: false,
           reason: "That photo doesn't look like a campus marketplace item. Please upload a clear photo of what you're actually selling!",
@@ -299,7 +299,6 @@ export async function checkImageSafety(
       if (label.score > 0.70) {
         const hit = BANNED_LABELS.find(kw => label.description === kw || new RegExp(`\\b${kw}\\b`, "i").test(label.description));
         if (hit) {
-          console.log(`[Vision API] Blocked: banned label "${label.description}" (${label.score})`);
           return await helperCacheAndReturn({
             safe: false,
             reason: "We spotted something in your photo that isn't allowed here — like a banned item, selfie, or meme. Please upload a straightforward photo of the item you're listing.",
@@ -314,8 +313,6 @@ export async function checkImageSafety(
     });
 
     if (!hasValidItem) {
-      const labelSummary = labels.slice(0, 5).map((l: any) => `${l.description} (${l.score.toFixed(2)})`).join(", ");
-      console.log(`[Vision API] Blocked: no valid item detected. Labels: ${labelSummary}`);
       return await helperCacheAndReturn({
         safe: false,
         reason:
@@ -323,17 +320,13 @@ export async function checkImageSafety(
       });
     }
 
-    console.log(`[Vision API] Image PASSED all safety checks.`);
     return await helperCacheAndReturn({ safe: true });
-  } catch (error: any) {
-    console.error("[Vision API] Error during safety analysis:", error?.message || error);
-    
-    if (error?.message?.includes("billing to be enabled")) {
-      console.error("[Vision API] CRITICAL SECURITY ALERT: Google Cloud Vision billing is disabled. Failing CLOSED to prevent unmoderated uploads.");
-      return { safe: false, reason: "Our photo checker is temporarily offline. We've been notified and are looking into it. Please try again in a little while." };
-    }
-
-    console.error("[Vision API] Failing CLOSED due to API error — image BLOCKED.");
-    return { safe: false, reason: "Something went wrong while checking your photo. It's likely temporary — please try again in a moment." };
+  } catch {
+    logFailure("vision.check");
+    return { safe: false, unavailable: true };
   }
+}
+
+export async function closeVision() {
+  await client?.close();
 }

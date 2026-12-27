@@ -1,52 +1,13 @@
-import { describe, it, expect } from "vitest";
-import { z } from "zod";
+import { expect, it } from "vitest";
+import { normalizeDestination } from "./whatsapp";
+import { upiId, upiName } from "../shared/validation";
 
-const whatsappSchema = z
-  .string()
-  .optional()
-  .refine(val => {
-    if (!val) return true;
-    return /^\+\d{10,15}$/.test(val.replace(/\s+/g, ""));
-  }, "WhatsApp number must be in international format (e.g., +91XXXXXXXXXX)");
-
-describe("WhatsApp Validation Schema", () => {
-  it("should accept a valid international phone number", () => {
-    const res = whatsappSchema.safeParse("+919876543210");
-    expect(res.success).toBe(true);
-  });
-
-  it("should accept a valid international phone number with spaces", () => {
-    const res = whatsappSchema.safeParse("+91 98765 43210");
-    expect(res.success).toBe(true);
-  });
-
-  it("should accept undefined or empty string as valid optional values", () => {
-    expect(whatsappSchema.safeParse(undefined).success).toBe(true);
-    expect(whatsappSchema.safeParse("").success).toBe(true);
-  });
-
-  it("should reject numbers without country code '+' prefix", () => {
-    const res = whatsappSchema.safeParse("919876543210");
-    expect(res.success).toBe(false);
-    if (!res.success) {
-      expect(res.error.issues[0].message).toBe(
-        "WhatsApp number must be in international format (e.g., +91XXXXXXXXXX)"
-      );
-    }
-  });
-
-  it("should reject numbers that are too short", () => {
-    const res = whatsappSchema.safeParse("+9198");
-    expect(res.success).toBe(false);
-  });
-
-  it("should reject numbers that are too long", () => {
-    const res = whatsappSchema.safeParse("+919876543210123456");
-    expect(res.success).toBe(false);
-  });
-
-  it("should reject non-numeric characters", () => {
-    const res = whatsappSchema.safeParse("+919876543210a");
-    expect(res.success).toBe(false);
-  });
+it("normalizes international numbers and rejects invalid payment profiles", () => {
+  expect(normalizeDestination("+91 98765 43210")).toBe("+919876543210");
+  for (const invalid of ["919876543210","+01234567890","+123","", "+1234567890123456"])
+    expect(normalizeDestination(invalid)).toBeNull();
+  expect(upiId.parse(" a.b-2@upi ")).toBe("a.b-2@upi");
+  expect(upiId.safeParse("a@@upi").success).toBe(false);
+  expect(upiName.safeParse("  ").success).toBe(false);
+  expect(upiName.safeParse("a".repeat(81)).success).toBe(false);
 });

@@ -22,6 +22,69 @@
       "when": 1798094134918,
       "tag": "0002_one_sale_per_item",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798103990426,
+      "tag": "0003_media_assets",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798130952938,
+      "tag": "0004_account_identity",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798138051000,
+      "tag": "0005_operation_limits",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798138201000,
+      "tag": "0006_whatsapp_challenges",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798170000007,
+      "tag": "0007_operation_integrity",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798170000008,
+      "tag": "0008_validation_reputation",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798170000009,
+      "tag": "0009_publication_review",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798170000010,
+      "tag": "0010_history_pages",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798170000011,
+      "tag": "0011_browser_isolation",
+      "breakpoints": true
     }
   ]
 }
